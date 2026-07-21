@@ -918,6 +918,7 @@ async def test_http_authorization_status_strategy(session, storage) -> None:
         )
         asset_response = await client.post(
             f"/api/v1/experiments/{experiment.experiment_id}/assets",
+            headers={"Idempotency-Key": f"idem-{uuid.uuid4()}"},
             files={"file": ("secret.txt", b"secret", "text/plain")},
             data={"asset_type": "other"},
         )
@@ -926,3 +927,604 @@ async def test_http_authorization_status_strategy(session, storage) -> None:
     assert get_response.status_code == 404
     assert stroke_response.status_code == 404
     assert asset_response.status_code == 404
+
+
+# ============================================================================
+# Phase 1A review gap fix — HTTP-based integration tests for asset idempotency,
+# provenance trace_id, and object_version (real PostgreSQL, ASGITransport).
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_asset_upload_idempotent_replay_same_actor_key_file(
+    session_factory,
+) -> None:
+    """Same actor + same key + same file → same asset_id/object_key.
+    Database has exactly one Asset row; object exists exactly once."""
+    import uuid as _uuid
+
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import delete, func, select
+
+    from ekp.api.app import create_app
+    from ekp.api.deps import CurrentActor, get_current_actor, get_object_storage
+    from ekp.infrastructure.database.engine import get_session
+    from ekp.infrastructure.database.models import (
+        Asset,
+        Experiment,
+        ExperimentVersion,
+        IdempotencyRecord,
+        NotebookSession,
+        OutboxEvent,
+        ProvenanceEvent,
+        StrokeEvent,
+    )
+    from ekp.infrastructure.object_storage.memory import InMemoryObjectStorage
+
+    actor = CurrentActor(actor_id=f"replay-{_uuid.uuid4()}", roles={"user"})
+    idem_create = f"idem-c-{_uuid.uuid4()}"
+    idem_asset = f"idem-a-{_uuid.uuid4()}"
+
+    mem_storage = InMemoryObjectStorage()
+    app = create_app()
+
+    async def override_session():
+        async with session_factory() as s, s.begin():
+            yield s
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[get_current_actor] = lambda: actor
+    app.dependency_overrides[get_object_storage] = lambda: mem_storage
+
+    file_content = b"idempotent-replay-content"
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        create_resp = await client.post(
+            "/api/v1/experiments",
+            headers={"Idempotency-Key": idem_create},
+            json={"title": "Replay Test", "experiment_type": "material_synthesis"},
+        )
+        assert create_resp.status_code == 201
+        exp_id = create_resp.json()["experiment_id"]
+
+        resp1 = await client.post(
+            f"/api/v1/experiments/{exp_id}/assets",
+            headers={"Idempotency-Key": idem_asset},
+            files={"file": ("test.dat", file_content, "application/octet-stream")},
+            data={"asset_type": "other"},
+        )
+        assert resp1.status_code == 201
+        data1 = resp1.json()
+
+        resp2 = await client.post(
+            f"/api/v1/experiments/{exp_id}/assets",
+            headers={"Idempotency-Key": idem_asset},
+            files={"file": ("test.dat", file_content, "application/octet-stream")},
+            data={"asset_type": "other"},
+        )
+        assert resp2.status_code == 201
+        data2 = resp2.json()
+
+    # Same response body
+    assert data1["asset_id"] == data2["asset_id"]
+    assert data1["object_key"] == data2["object_key"]
+    assert data1["sha256"] == data2["sha256"]
+    assert data1["size_bytes"] == data2["size_bytes"]
+
+    asset_uuid = _uuid.UUID(data1["asset_id"])
+    object_key = data1["object_key"]
+
+    # Verify exactly one Asset row and one object in storage
+    async with session_factory() as check_session, check_session.begin():
+        asset_count = await check_session.scalar(
+            select(func.count()).select_from(Asset).where(Asset.id == asset_uuid)
+        )
+        assert asset_count == 1, "Expected exactly 1 Asset row after replay"
+
+        assert await mem_storage.exists(object_key)
+        stored = await mem_storage.get(object_key)
+        assert stored == file_content
+
+        # Cleanup: delete all records created by this test
+        await check_session.execute(
+            delete(IdempotencyRecord).where(IdempotencyRecord.actor_id == actor.actor_id)
+        )
+        await check_session.execute(delete(Asset).where(Asset.experiment_id == _uuid.UUID(exp_id)))
+        await check_session.execute(delete(OutboxEvent).where(OutboxEvent.aggregate_id == exp_id))
+        await check_session.execute(
+            delete(ProvenanceEvent).where(ProvenanceEvent.object_id == exp_id)
+        )
+        await check_session.execute(
+            delete(ProvenanceEvent).where(ProvenanceEvent.object_id == str(asset_uuid))
+        )
+        await check_session.execute(
+            delete(StrokeEvent).where(StrokeEvent.experiment_id == _uuid.UUID(exp_id))
+        )
+        await check_session.execute(
+            delete(NotebookSession).where(NotebookSession.experiment_id == _uuid.UUID(exp_id))
+        )
+        await check_session.execute(
+            delete(ExperimentVersion).where(ExperimentVersion.experiment_id == _uuid.UUID(exp_id))
+        )
+        await check_session.execute(delete(Experiment).where(Experiment.id == _uuid.UUID(exp_id)))
+
+
+@pytest.mark.asyncio
+async def test_asset_upload_idempotent_conflict_same_key_different_file(
+    session_factory,
+) -> None:
+    """Same actor + same key + different file content → 409 Conflict."""
+    import uuid as _uuid
+
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import delete
+
+    from ekp.api.app import create_app
+    from ekp.api.deps import CurrentActor, get_current_actor, get_object_storage
+    from ekp.infrastructure.database.engine import get_session
+    from ekp.infrastructure.database.models import (
+        Asset,
+        Experiment,
+        ExperimentVersion,
+        IdempotencyRecord,
+        NotebookSession,
+        OutboxEvent,
+        ProvenanceEvent,
+        StrokeEvent,
+    )
+    from ekp.infrastructure.object_storage.memory import InMemoryObjectStorage
+
+    actor = CurrentActor(actor_id=f"conflict-{_uuid.uuid4()}", roles={"user"})
+    idem_create = f"idem-c-{_uuid.uuid4()}"
+    idem_asset = f"idem-a-{_uuid.uuid4()}"
+
+    mem_storage = InMemoryObjectStorage()
+    app = create_app()
+
+    async def override_session():
+        async with session_factory() as s, s.begin():
+            yield s
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[get_current_actor] = lambda: actor
+    app.dependency_overrides[get_object_storage] = lambda: mem_storage
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        create_resp = await client.post(
+            "/api/v1/experiments",
+            headers={"Idempotency-Key": idem_create},
+            json={"title": "Conflict Test", "experiment_type": "adsorption"},
+        )
+        assert create_resp.status_code == 201
+        exp_id = create_resp.json()["experiment_id"]
+
+        # First upload succeeds
+        resp1 = await client.post(
+            f"/api/v1/experiments/{exp_id}/assets",
+            headers={"Idempotency-Key": idem_asset},
+            files={"file": ("a.dat", b"original content", "application/octet-stream")},
+            data={"asset_type": "other"},
+        )
+        assert resp1.status_code == 201
+        data1 = resp1.json()
+
+        # Second upload with same key but different content → 409
+        resp2 = await client.post(
+            f"/api/v1/experiments/{exp_id}/assets",
+            headers={"Idempotency-Key": idem_asset},
+            files={"file": ("a.dat", b"different content!", "application/octet-stream")},
+            data={"asset_type": "other"},
+        )
+        assert resp2.status_code == 409
+        body = resp2.json()
+        assert body["code"] == "CONFLICT"
+        assert "trace_id" in body
+        assert body["trace_id"] == resp2.headers["X-Trace-Id"]
+
+    # Cleanup
+    asset_uuid = _uuid.UUID(data1["asset_id"])
+    async with session_factory() as check_session, check_session.begin():
+        await check_session.execute(
+            delete(IdempotencyRecord).where(IdempotencyRecord.actor_id == actor.actor_id)
+        )
+        await check_session.execute(delete(Asset).where(Asset.id == asset_uuid))
+        await check_session.execute(delete(Asset).where(Asset.experiment_id == _uuid.UUID(exp_id)))
+        await check_session.execute(delete(OutboxEvent).where(OutboxEvent.aggregate_id == exp_id))
+        await check_session.execute(
+            delete(ProvenanceEvent).where(ProvenanceEvent.object_id == exp_id)
+        )
+        await check_session.execute(
+            delete(ProvenanceEvent).where(ProvenanceEvent.object_id == str(asset_uuid))
+        )
+        await check_session.execute(
+            delete(StrokeEvent).where(StrokeEvent.experiment_id == _uuid.UUID(exp_id))
+        )
+        await check_session.execute(
+            delete(NotebookSession).where(NotebookSession.experiment_id == _uuid.UUID(exp_id))
+        )
+        await check_session.execute(
+            delete(ExperimentVersion).where(ExperimentVersion.experiment_id == _uuid.UUID(exp_id))
+        )
+        await check_session.execute(delete(Experiment).where(Experiment.id == _uuid.UUID(exp_id)))
+
+
+@pytest.mark.asyncio
+async def test_asset_upload_idempotent_different_actor_same_key(
+    session_factory,
+) -> None:
+    """Different actors can reuse the same idempotency key — each creates
+    an independent asset."""
+    import uuid as _uuid
+
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import delete
+
+    from ekp.api.app import create_app
+    from ekp.api.deps import CurrentActor, get_current_actor, get_object_storage
+    from ekp.infrastructure.database.engine import get_session
+    from ekp.infrastructure.database.models import (
+        Asset,
+        Experiment,
+        ExperimentVersion,
+        IdempotencyRecord,
+        NotebookSession,
+        OutboxEvent,
+        ProvenanceEvent,
+        StrokeEvent,
+    )
+    from ekp.infrastructure.object_storage.memory import InMemoryObjectStorage
+
+    actor_a = CurrentActor(actor_id=f"actor-a-{_uuid.uuid4()}", roles={"user"})
+    actor_b = CurrentActor(actor_id=f"actor-b-{_uuid.uuid4()}", roles={"user"})
+    shared_key = f"shared-key-{_uuid.uuid4()}"
+
+    mem_storage = InMemoryObjectStorage()
+    app_a = create_app()
+
+    async def override_session():
+        async with session_factory() as s, s.begin():
+            yield s
+
+    app_a.dependency_overrides[get_session] = override_session
+    app_a.dependency_overrides[get_object_storage] = lambda: mem_storage
+
+    # --- Actor A creates experiment and uploads an asset ---
+    app_a.dependency_overrides[get_current_actor] = lambda: actor_a
+
+    async with AsyncClient(transport=ASGITransport(app=app_a), base_url="http://test") as client:
+        create_a = await client.post(
+            "/api/v1/experiments",
+            headers={"Idempotency-Key": f"idem-c-{_uuid.uuid4()}"},
+            json={"title": "Actor A Experiment", "experiment_type": "sensor_test"},
+        )
+        assert create_a.status_code == 201
+        exp_a = create_a.json()["experiment_id"]
+
+        upload_a = await client.post(
+            f"/api/v1/experiments/{exp_a}/assets",
+            headers={"Idempotency-Key": shared_key},
+            files={"file": ("data.bin", b"actor a data", "application/octet-stream")},
+            data={"asset_type": "other"},
+        )
+        assert upload_a.status_code == 201
+        asset_a = upload_a.json()
+
+    # --- Actor B creates experiment and uploads with same key ---
+    app_a.dependency_overrides[get_current_actor] = lambda: actor_b
+
+    async with AsyncClient(transport=ASGITransport(app=app_a), base_url="http://test") as client:
+        create_b = await client.post(
+            "/api/v1/experiments",
+            headers={"Idempotency-Key": f"idem-c-{_uuid.uuid4()}"},
+            json={"title": "Actor B Experiment", "experiment_type": "sensor_test"},
+        )
+        assert create_b.status_code == 201
+        exp_b = create_b.json()["experiment_id"]
+
+        # Same key, different actor → should succeed (not conflict, not replay)
+        upload_b = await client.post(
+            f"/api/v1/experiments/{exp_b}/assets",
+            headers={"Idempotency-Key": shared_key},
+            files={"file": ("data.bin", b"actor b data", "application/octet-stream")},
+            data={"asset_type": "other"},
+        )
+        assert upload_b.status_code == 201
+        asset_b = upload_b.json()
+
+    # Different asset IDs (each actor gets their own asset)
+    assert asset_a["asset_id"] != asset_b["asset_id"]
+    assert asset_a["object_key"] != asset_b["object_key"]
+
+    # Both objects exist in storage
+    assert await mem_storage.exists(asset_a["object_key"])
+    assert await mem_storage.exists(asset_b["object_key"])
+
+    # Cleanup
+    async with session_factory() as check_session, check_session.begin():
+        for actor_id in (actor_a.actor_id, actor_b.actor_id):
+            await check_session.execute(
+                delete(IdempotencyRecord).where(IdempotencyRecord.actor_id == actor_id)
+            )
+        for exp_id in (exp_a, exp_b):
+            eid = _uuid.UUID(exp_id)
+            await check_session.execute(delete(Asset).where(Asset.experiment_id == eid))
+            await check_session.execute(
+                delete(OutboxEvent).where(OutboxEvent.aggregate_id == exp_id)
+            )
+            await check_session.execute(
+                delete(ProvenanceEvent).where(ProvenanceEvent.object_id == exp_id)
+            )
+            await check_session.execute(delete(StrokeEvent).where(StrokeEvent.experiment_id == eid))
+            await check_session.execute(
+                delete(NotebookSession).where(NotebookSession.experiment_id == eid)
+            )
+            await check_session.execute(
+                delete(ExperimentVersion).where(ExperimentVersion.experiment_id == eid)
+            )
+            await check_session.execute(delete(Experiment).where(Experiment.id == eid))
+
+
+@pytest.mark.asyncio
+async def test_provenance_trace_id_nonempty_and_matches_x_trace_id(
+    session_factory,
+) -> None:
+    """ProvenanceEvents for create, stroke, and asset all have non-empty
+    trace_id matching the response X-Trace-Id header."""
+    import uuid as _uuid
+
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import delete, select
+
+    from ekp.api.app import create_app
+    from ekp.api.deps import CurrentActor, get_current_actor, get_object_storage
+    from ekp.infrastructure.database.engine import get_session
+    from ekp.infrastructure.database.models import (
+        Asset,
+        Experiment,
+        ExperimentVersion,
+        IdempotencyRecord,
+        NotebookSession,
+        OutboxEvent,
+        ProvenanceEvent,
+        StrokeEvent,
+    )
+    from ekp.infrastructure.object_storage.memory import InMemoryObjectStorage
+
+    actor = CurrentActor(actor_id=f"prov-{_uuid.uuid4()}", roles={"user"})
+    mem_storage = InMemoryObjectStorage()
+    app = create_app()
+
+    async def override_session():
+        async with session_factory() as s, s.begin():
+            yield s
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[get_current_actor] = lambda: actor
+    app.dependency_overrides[get_object_storage] = lambda: mem_storage
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # Create experiment
+        create_resp = await client.post(
+            "/api/v1/experiments",
+            headers={"Idempotency-Key": f"idem-c-{_uuid.uuid4()}"},
+            json={"title": "Prov Trace Test", "experiment_type": "material_synthesis"},
+        )
+        assert create_resp.status_code == 201
+        create_trace = create_resp.headers["X-Trace-Id"]
+        assert create_trace
+        exp_id = create_resp.json()["experiment_id"]
+
+        # Append stroke events
+        stroke_resp = await client.post(
+            f"/api/v1/experiments/{exp_id}/stroke-events",
+            headers={"Idempotency-Key": f"idem-s-{_uuid.uuid4()}"},
+            json={
+                "session_id": str(_uuid.uuid4()),
+                "events": [
+                    {
+                        "event_id": str(_uuid.uuid4()),
+                        "sequence_no": 1,
+                        "event_type": "stroke_begin",
+                        "occurred_at": "2026-07-21T00:00:00Z",
+                        "payload": {},
+                    }
+                ],
+            },
+        )
+        assert stroke_resp.status_code == 202
+        stroke_trace = stroke_resp.headers["X-Trace-Id"]
+        assert stroke_trace
+
+        # Upload asset
+        asset_resp = await client.post(
+            f"/api/v1/experiments/{exp_id}/assets",
+            headers={"Idempotency-Key": f"idem-a-{_uuid.uuid4()}"},
+            files={"file": ("prov.dat", b"provenance-test", "application/octet-stream")},
+            data={"asset_type": "other"},
+        )
+        assert asset_resp.status_code == 201
+        asset_trace = asset_resp.headers["X-Trace-Id"]
+        assert asset_trace
+        asset_id = asset_resp.json()["asset_id"]
+
+    # Verify provenance trace_ids in the database
+    async with session_factory() as check_session, check_session.begin():
+        prov_result = await check_session.execute(
+            select(ProvenanceEvent)
+            .where(ProvenanceEvent.object_id.in_([exp_id, asset_id]))
+            .order_by(ProvenanceEvent.occurred_at)
+        )
+        provenance_events = prov_result.scalars().all()
+
+        # Collect trace_ids by event_type
+        trace_ids: dict[str, str | None] = {}
+        for pe in provenance_events:
+            trace_ids[pe.event_type] = pe.trace_id
+
+        # create must have non-empty trace_id
+        assert "experiment.created" in trace_ids
+        assert trace_ids["experiment.created"], "create provenance trace_id is empty"
+        assert len(trace_ids["experiment.created"]) == 32
+        assert trace_ids["experiment.created"] == create_trace
+
+        # stroke must have non-empty trace_id
+        assert "stroke_events.appended" in trace_ids
+        assert trace_ids["stroke_events.appended"], "stroke provenance trace_id is empty"
+        assert len(trace_ids["stroke_events.appended"]) == 32
+        assert trace_ids["stroke_events.appended"] == stroke_trace
+
+        # asset must have non-empty trace_id
+        assert "asset.uploaded" in trace_ids
+        assert trace_ids["asset.uploaded"], "asset provenance trace_id is empty"
+        assert len(trace_ids["asset.uploaded"]) == 32
+        assert trace_ids["asset.uploaded"] == asset_trace
+
+        # Cleanup
+        await check_session.execute(
+            delete(IdempotencyRecord).where(IdempotencyRecord.actor_id == actor.actor_id)
+        )
+        await check_session.execute(delete(Asset).where(Asset.experiment_id == _uuid.UUID(exp_id)))
+        await check_session.execute(delete(OutboxEvent).where(OutboxEvent.aggregate_id == exp_id))
+        await check_session.execute(
+            delete(ProvenanceEvent).where(ProvenanceEvent.object_id == exp_id)
+        )
+        await check_session.execute(
+            delete(ProvenanceEvent).where(ProvenanceEvent.object_id == asset_id)
+        )
+        await check_session.execute(
+            delete(StrokeEvent).where(StrokeEvent.experiment_id == _uuid.UUID(exp_id))
+        )
+        await check_session.execute(
+            delete(NotebookSession).where(NotebookSession.experiment_id == _uuid.UUID(exp_id))
+        )
+        await check_session.execute(
+            delete(ExperimentVersion).where(ExperimentVersion.experiment_id == _uuid.UUID(exp_id))
+        )
+        await check_session.execute(delete(Experiment).where(Experiment.id == _uuid.UUID(exp_id)))
+
+
+@pytest.mark.asyncio
+async def test_stroke_asset_provenance_object_version_equals_current_version(
+    session_factory,
+) -> None:
+    """Stroke and asset ProvenanceEvents use Experiment.current_version as
+    object_version."""
+    import uuid as _uuid
+
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import delete, select
+
+    from ekp.api.app import create_app
+    from ekp.api.deps import CurrentActor, get_current_actor, get_object_storage
+    from ekp.infrastructure.database.engine import get_session
+    from ekp.infrastructure.database.models import (
+        Asset,
+        Experiment,
+        ExperimentVersion,
+        IdempotencyRecord,
+        NotebookSession,
+        OutboxEvent,
+        ProvenanceEvent,
+        StrokeEvent,
+    )
+    from ekp.infrastructure.object_storage.memory import InMemoryObjectStorage
+
+    actor = CurrentActor(actor_id=f"ver-{_uuid.uuid4()}", roles={"user"})
+    mem_storage = InMemoryObjectStorage()
+    app = create_app()
+
+    async def override_session():
+        async with session_factory() as s, s.begin():
+            yield s
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[get_current_actor] = lambda: actor
+    app.dependency_overrides[get_object_storage] = lambda: mem_storage
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        create_resp = await client.post(
+            "/api/v1/experiments",
+            headers={"Idempotency-Key": f"idem-c-{_uuid.uuid4()}"},
+            json={"title": "Version Test", "experiment_type": "adsorption"},
+        )
+        assert create_resp.status_code == 201
+        exp_id = create_resp.json()["experiment_id"]
+
+        stroke_resp = await client.post(
+            f"/api/v1/experiments/{exp_id}/stroke-events",
+            headers={"Idempotency-Key": f"idem-s-{_uuid.uuid4()}"},
+            json={
+                "session_id": str(_uuid.uuid4()),
+                "events": [
+                    {
+                        "event_id": str(_uuid.uuid4()),
+                        "sequence_no": 1,
+                        "event_type": "stroke_points",
+                        "occurred_at": "2026-07-21T00:00:00Z",
+                        "payload": {"x": 42},
+                    }
+                ],
+            },
+        )
+        assert stroke_resp.status_code == 202
+
+        asset_resp = await client.post(
+            f"/api/v1/experiments/{exp_id}/assets",
+            headers={"Idempotency-Key": f"idem-a-{_uuid.uuid4()}"},
+            files={"file": ("ver.dat", b"version-test", "application/octet-stream")},
+            data={"asset_type": "other"},
+        )
+        assert asset_resp.status_code == 201
+        asset_id = asset_resp.json()["asset_id"]
+
+    # Verify object_version in provenance events
+    async with session_factory() as check_session, check_session.begin():
+        # Get the experiment's current_version
+        exp = await check_session.scalar(
+            select(Experiment).where(Experiment.id == _uuid.UUID(exp_id))
+        )
+        assert exp is not None
+        current_ver = exp.current_version
+        assert current_ver == 1
+
+        prov_result = await check_session.execute(
+            select(ProvenanceEvent)
+            .where(ProvenanceEvent.object_id.in_([exp_id, asset_id]))
+            .order_by(ProvenanceEvent.occurred_at)
+        )
+        events = prov_result.scalars().all()
+
+        for pe in events:
+            if pe.event_type == "experiment.created":
+                assert pe.object_version == 1, f"create object_version {pe.object_version} != 1"
+            elif pe.event_type == "stroke_events.appended":
+                assert (
+                    pe.object_version == current_ver
+                ), f"stroke object_version {pe.object_version} != {current_ver}"
+            elif pe.event_type == "asset.uploaded":
+                assert (
+                    pe.object_version == current_ver
+                ), f"asset object_version {pe.object_version} != {current_ver}"
+
+        # Cleanup
+        await check_session.execute(
+            delete(IdempotencyRecord).where(IdempotencyRecord.actor_id == actor.actor_id)
+        )
+        await check_session.execute(delete(Asset).where(Asset.experiment_id == _uuid.UUID(exp_id)))
+        await check_session.execute(delete(OutboxEvent).where(OutboxEvent.aggregate_id == exp_id))
+        await check_session.execute(
+            delete(ProvenanceEvent).where(ProvenanceEvent.object_id == exp_id)
+        )
+        await check_session.execute(
+            delete(ProvenanceEvent).where(ProvenanceEvent.object_id == asset_id)
+        )
+        await check_session.execute(
+            delete(StrokeEvent).where(StrokeEvent.experiment_id == _uuid.UUID(exp_id))
+        )
+        await check_session.execute(
+            delete(NotebookSession).where(NotebookSession.experiment_id == _uuid.UUID(exp_id))
+        )
+        await check_session.execute(
+            delete(ExperimentVersion).where(ExperimentVersion.experiment_id == _uuid.UUID(exp_id))
+        )
+        await check_session.execute(delete(Experiment).where(Experiment.id == _uuid.UUID(exp_id)))

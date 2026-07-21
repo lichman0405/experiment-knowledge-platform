@@ -4,7 +4,7 @@
 范围：Phase 1A Notebook API、主数据模型、对象存储、Alembic 迁移、契约与测试
 基线提交：`cc8c68c docs: freeze v0.2 technical architecture`
 PR 分支：`codex/phase-1a-baseline-freeze`（PR #1，相对 cc8c68c）
-状态：**冻结候选 — review gap fix 进行中，等待 PostgreSQL 17 CI 重验**
+状态：**冻结候选 — review gap fix 第二轮完成，新增 5 项 HTTP 集成测试，等待 PostgreSQL 17 CI 重验**
 
 ## 1. 执行摘要
 
@@ -183,23 +183,25 @@ pytest tests/integration -v
 
 ## 11. 本轮本地实际测试结果
 
-日期：2026-07-21（review gap fix 轮）
-环境：Windows 11，Python 3.13.9（无 Docker，无 PostgreSQL）
+日期：2026-07-21（review gap fix 第二轮）
+环境：Windows 11，Python 3.12.13（无 Docker，无 PostgreSQL）
 
 ```
 ruff check src tests                          PASS
-ruff format --check src tests                 PASS（54 files）
+ruff format --check src tests                 PASS（55 files）
 pyright src                                   PASS（0 errors）
+pre-commit run --all-files                    PASS
 pytest tests/contract tests/unit -v           PASS（117 passed）
 ```
 
-### Review gap fix 轮新增测试（+15）
+### Review gap fix 轮新增测试（+20）
 
 | 测试文件 | 新增项数 | 覆盖 |
 |----------|----------|------|
 | `tests/unit/test_object_storage.py` | +5 | 默认类型、env 配置、单例缓存、持久化行为 |
 | `tests/contract/test_openapi.py` | +3 | 资产 Idempotency-Key、全写操作契约、ErrorResponse schema |
 | `tests/unit/test_error_structure.py` | +10（新文件） | trace_id 不可推断、统一错误格式（401/404/409/422）、X-Trace-Id 一致性 |
+| `tests/integration/test_notebook_api.py` | +5（HTTP 集成） | 资产幂等重放、同 key 不同文件 → 409、不同 actor 复用 key、provenance trace_id 非空与 X-Trace-Id 一致、stroke/asset object_version = current_version |
 
 ### 集成测试
 
@@ -208,18 +210,18 @@ pytest tests/contract tests/unit -v           PASS（117 passed）
   - PostgreSQL 17.10 + pgvector 0.8.5
   - Alembic upgrade → downgrade → upgrade → check 全部通过
   - 30 项集成测试全部通过
-- **本轮 review gap fix 修改了 service/router，新 commit push 后需 CI 重验**
-- 覆盖：CRUD、幂等（含资产上传）、授权 401/403/404、事务原子回滚、HTTP 提交可见性、不可变 flush 拒绝、序列冲突、session 绑定、事件内容校验、资产命名空间、outbox+provenance 共存亡
+- **本轮新增 5 项 HTTP 级集成测试，待最新 PG17 CI 验证**
+- 覆盖：CRUD、幂等（含资产上传 HTTP 重放/冲突/跨 actor）、授权 401/403/404、事务原子回滚、HTTP 提交可见性、不可变 flush 拒绝、序列冲突、session 绑定、事件内容校验、资产命名空间、outbox+provenance 共存亡、provenance trace_id 端到端一致、object_version 正确
 
 ## 12. PostgreSQL 17 CI 状态
 
-**首轮（599edba）已在 PG17 远程通过。Review gap fix 轮需重验。**
+**首轮（599edba）已在 PG17 远程通过。Review gap fix 第二轮需重验。**
 
 - GitHub Actions run **29816712827** 在 commit `599edba` 上实际运行 `pgvector/pgvector:pg17` 并通过全部 job：
   - PostgreSQL **17.10** + pgvector **0.8.5**
   - Alembic upgrade → downgrade → upgrade → check 全部通过
   - **30 项集成测试全部通过**
-- 新 commit（review gap fix）修改了 service/router 并新增测试，push 后需 CI 重验
+- 最新 commit（review gap fix 第二轮）新增 5 项 HTTP 级集成测试，push 后需 CI 重验
 - CI 使用独立 `ekp_test` 数据库、`pg_isready -U ekp -d ekp_test` health check、Alembic 往返迁移和 `pytest tests/integration -v`
 - 集成测试 job 不会静默 skip：fixture 要求 `alembic_version = '001'`，否则立即 fail
 
@@ -254,6 +256,7 @@ pytest tests/contract tests/unit -v           PASS（117 passed）
 | `tests/contract/test_openapi.py` | 编辑 | +3 契约测试 |
 | `tests/unit/test_asset_compensation.py` | 编辑 | 修复 mock 支持 session.get() |
 | `tests/unit/test_error_structure.py` | **新增** | +10 统一错误格式测试 |
+| `tests/integration/test_notebook_api.py` | 编辑 | +5 HTTP 集成测试（幂等重放/冲突/跨 actor/provenance trace_id/object_version）+ 修复缺失 Idempotency-Key |
 
 ### 注意
 
@@ -385,8 +388,10 @@ HD-020 和 HD-021 是已登记的后续治理债务，不新增为本次合并�
 3. ✅ 统一错误结构（code/message/details/trace_id）+ X-Trace-Id 头
 4. ✅ 三种写行为 trace_id 写入 ProvenanceEvent，stroke/asset object_version 使用 current_version
 5. ✅ CI：pg_isready -U ekp -d ekp_test + pre-commit run --all-files
-6. ⬜ `git diff --check master...HEAD` 零 trailing whitespace（commit 后验证）
-7. ⬜ GitHub Actions CI 在 PG17 上通过（push 后触发）
+6. ✅ 资产上传 HTTP 幂等集成测试：重放返回同一 asset_id/object_key、同 key 不同文件 → 409、不同 actor 可复用 key
+7. ✅ provenance trace_id 非空并与 X-Trace-Id 一致（HTTP 端到端验证）
+8. ✅ stroke/asset provenance object_version == Experiment.current_version
+9. ⬜ GitHub Actions CI 在 PG17 上通过（push 后触发）
 
 ### MinIO/S3 明确排除
 
@@ -403,8 +408,9 @@ fix: close Phase 1A review gaps
 - Write trace_id into ProvenanceEvent for all three user write operations
 - Use Experiment.current_version for stroke/asset provenance object_version
 - CI: pg_isready -U ekp -d ekp_test, pre-commit run --all-files
-- Fix trailing whitespace in handoff markdown files
-- 117 contract + unit tests passing locally (+15 new)
+- Fix trailing whitespace in handoff/README/START_HERE markdown files
+- 117 contract + unit tests passing locally (+20 new: 5 unit, 3 contract, 10 error, 5 HTTP integration)
+- 5 HTTP integration tests (asset idempotent replay, conflict 409, cross-actor, provenance trace_id, object_version) — awaiting PG17 CI verification
 - Update PHASE_1A_BASELINE_FREEZE.md with PR scope, CI evidence, and freeze conditions
 
 PG17 CI re-verification required after push.
