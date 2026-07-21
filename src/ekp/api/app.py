@@ -3,10 +3,17 @@
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ekp import __version__
+from ekp.api.errors import (
+    generate_trace_id,
+    http_exception_handler,
+    validation_exception_handler,
+)
 
 
 def create_app() -> FastAPI:
@@ -24,6 +31,25 @@ def create_app() -> FastAPI:
         version=__version__,
         lifespan=lifespan,
     )
+
+    # ------------------------------------------------------------------
+    # Trace ID middleware — runs first so every request gets a trace_id
+    # ------------------------------------------------------------------
+
+    @app.middleware("http")
+    async def trace_id_middleware(request: Request, call_next):
+        trace_id = generate_trace_id()
+        request.state.trace_id = trace_id
+        response = await call_next(request)
+        response.headers["X-Trace-Id"] = trace_id
+        return response
+
+    # ------------------------------------------------------------------
+    # Unified error handlers — convert all HTTP errors to {code, message, details, trace_id}
+    # ------------------------------------------------------------------
+
+    app.add_exception_handler(StarletteHTTPException, http_exception_handler)  # pyright: ignore[reportArgumentType]
+    app.add_exception_handler(RequestValidationError, validation_exception_handler)  # pyright: ignore[reportArgumentType]
 
     # CORS — tighten origins in production.
     app.add_middleware(

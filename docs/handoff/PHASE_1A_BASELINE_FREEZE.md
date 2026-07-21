@@ -1,9 +1,10 @@
 # Phase 1A 冻结候选报告
 
-日期：2026-07-21  
-范围：Phase 1A Notebook API、主数据模型、对象存储、Alembic 迁移、契约与测试  
-基线提交：`cc8c68c docs: freeze v0.2 technical architecture`  
-状态：**冻结候选 — 等待 PostgreSQL 17 GitHub Actions CI 实际通过**
+日期：2026-07-21
+范围：Phase 1A Notebook API、主数据模型、对象存储、Alembic 迁移、契约与测试
+基线提交：`cc8c68c docs: freeze v0.2 technical architecture`
+PR 分支：`codex/phase-1a-baseline-freeze`（PR #1，相对 cc8c68c）
+状态：**冻结候选 — review gap fix 进行中，等待 PostgreSQL 17 CI 重验**
 
 ## 1. 执行摘要
 
@@ -16,7 +17,7 @@
 | **本轮直接代码审查** | 逐文件阅读源代码验证 |
 | **PG17 CI 待执行** | CI 工作流已配置，等待 GitHub Actions 远程运行 |
 
-**本轮本地结果：Ruff/Pyright 零错误，99 项 contract + unit 测试通过。PG17 集成测试尚未远程运行，Phase 1A 不得标记为正式冻结。**
+**首轮基线 `599edba` 已在 PG17 CI（run 29816712827）实际通过全部 30 项集成测试。本轮 review gap fix（commit `FIXME`）新增 15 项 unit + contract 测试并完成 6 类修复，push 后需 CI 重验。**
 
 ## 2. 基线范围
 
@@ -40,11 +41,12 @@
 
 ## 3. 仓库状态
 
-- 分支：`master`
-- HEAD：`cc8c68c docs: freeze v0.2 technical architecture`
-- 12 个已跟踪文件有未提交修改（规格、契约、示例、CHANGELOG、HUMAN_DECISIONS）
-- 67 个未跟踪文件（`git ls-files --others --exclude-standard`，详见第 14 节完整清单）
-- 无临时文件或生成物泄露；`.gitignore` 已补充 `data/storage/`
+- PR 分支：`codex/phase-1a-baseline-freeze` → `master`
+- 首轮 HEAD：`599edba feat: establish Phase 1A notebook backend baseline and add PG17 CI`
+- 基线提交：`cc8c68c docs: freeze v0.2 technical architecture`
+- 67 个新增工程文件已纳入首轮基线提交
+- PR 相对 cc8c68c 共变更 79 个文件（首轮 + review gap fix）
+- 工作树干净；`.gitignore` 已补充 `data/storage/`
 
 ## 4. 授权验证
 
@@ -142,13 +144,14 @@
 1. `ruff check src tests`
 2. `ruff format --check src tests`
 3. `pyright src`
-4. `pytest tests/contract tests/unit -v`
+4. `pre-commit run --all-files`（trailing-whitespace、end-of-file-fixer 等已配置的 hook）
+5. `pytest tests/contract tests/unit -v`
 
 ### integration-tests
 
 - Service container：`pgvector/pgvector:pg17`
 - 数据库：`ekp_test`
-- Health check：`pg_isready`
+- Health check：`pg_isready -U ekp -d ekp_test`
 - 凭据：硬编码测试专用凭据（`ekp_test_password`），无 GitHub Secrets 依赖
 - 步骤：
   1. `pip install -e ".[dev]"`
@@ -180,45 +183,85 @@ pytest tests/integration -v
 
 ## 11. 本轮本地实际测试结果
 
-日期：2026-07-21  
+日期：2026-07-21（review gap fix 轮）
 环境：Windows 11，Python 3.13.9（无 Docker，无 PostgreSQL）
 
 ```
 ruff check src tests                          PASS
-ruff format --check src tests                 PASS（53 files）
-pyright src                                   PASS（0 errors, 0 warnings, 0 informations）
-pytest tests/contract tests/unit -v           PASS（99 passed）
+ruff format --check src tests                 PASS（54 files）
+pyright src                                   PASS（0 errors）
+pytest tests/contract tests/unit -v           PASS（117 passed）
 ```
+
+### Review gap fix 轮新增测试（+15）
+
+| 测试文件 | 新增项数 | 覆盖 |
+|----------|----------|------|
+| `tests/unit/test_object_storage.py` | +5 | 默认类型、env 配置、单例缓存、持久化行为 |
+| `tests/contract/test_openapi.py` | +3 | 资产 Idempotency-Key、全写操作契约、ErrorResponse schema |
+| `tests/unit/test_error_structure.py` | +10（新文件） | trace_id 不可推断、统一错误格式（401/404/409/422）、X-Trace-Id 一致性 |
 
 ### 集成测试
 
 - **本轮未运行**：本地环境无 Docker/PostgreSQL
-- **Codex 先前验证**：PostgreSQL 16.14 + pgvector 0.8.2 下 30 项全部通过（`CODEX_TAKEOVER_AUDIT.md` §7–8）
-- **本轮代码审查**：`tests/integration/test_notebook_api.py`（30 项测试）已逐项直接阅读
-- 覆盖：CRUD、幂等、授权 401/403/404、事务原子回滚、HTTP 提交可见性、不可变 flush 拒绝、序列冲突、session 绑定、事件内容校验、资产命名空间、outbox+provenance 共存亡
+- **首轮 PG17 远程通过**：GitHub Actions run 29816712827，在 commit `599edba` 上：
+  - PostgreSQL 17.10 + pgvector 0.8.5
+  - Alembic upgrade → downgrade → upgrade → check 全部通过
+  - 30 项集成测试全部通过
+- **本轮 review gap fix 修改了 service/router，新 commit push 后需 CI 重验**
+- 覆盖：CRUD、幂等（含资产上传）、授权 401/403/404、事务原子回滚、HTTP 提交可见性、不可变 flush 拒绝、序列冲突、session 绑定、事件内容校验、资产命名空间、outbox+provenance 共存亡
 
 ## 12. PostgreSQL 17 CI 状态
 
-**当前：CI 配置完成，PG17 远程验证待执行。**
+**首轮（599edba）已在 PG17 远程通过。Review gap fix 轮需重验。**
 
-- 在 GitHub Actions 实际运行 `pgvector/pgvector:pg17` 并通过全部 job 前，Phase 1A 为「冻结候选」，不得声明为「正式冻结」或「已验收」
-- CI 使用独立 `ekp_test` 数据库、`pg_isready` health check、Alembic 往返迁移和 `pytest tests/integration -v`
+- GitHub Actions run **29816712827** 在 commit `599edba` 上实际运行 `pgvector/pgvector:pg17` 并通过全部 job：
+  - PostgreSQL **17.10** + pgvector **0.8.5**
+  - Alembic upgrade → downgrade → upgrade → check 全部通过
+  - **30 项集成测试全部通过**
+- 新 commit（review gap fix）修改了 service/router 并新增测试，push 后需 CI 重验
+- CI 使用独立 `ekp_test` 数据库、`pg_isready -U ekp -d ekp_test` health check、Alembic 往返迁移和 `pytest tests/integration -v`
 - 集成测试 job 不会静默 skip：fixture 要求 `alembic_version = '001'`，否则立即 fail
 
-## 13. 本次修改文件清单
+## 13. 完整 PR 修改范围
+
+### 首轮基线提交（599edba）：完整 `master...599edba` diff
+
+首轮 `git diff --stat cc8c68c...599edba` 统计了 **67 个新增文件 + 4 个修改文件 = 71 个变更文件**。以下分类列出：
+
+**代码文件（src/ekp/ — 34 个新增）**：`__init__.py`、`main.py`、`worker.py`、`api/app.py`、`api/deps.py`、`api/__init__.py`、`infrastructure/__init__.py`、`infrastructure/database/{config,engine,models}.py`、`infrastructure/embedding_adapters/{base,__init__}.py`、`infrastructure/jobs/__init__.py`、`infrastructure/model_adapters/{base,__init__}.py`、`infrastructure/object_storage/{base,filesystem,memory,__init__}.py`、`infrastructure/observability/__init__.py`、`infrastructure/ocr_adapters/{base,__init__}.py`、`modules/{agent,document_parser,experiment,export,knowledge,realtime,review}/__init__.py`、`modules/knowledge/repository.py`、`modules/notebook/{router,schemas,service,__init__}.py`
+
+**Alembic（5 个新增）**：`alembic.ini`、`alembic/{README,env.py,script.py.mako,versions/001_initial_schema.py}`
+
+**测试（16 个新增）**：`tests/__init__.py`、`tests/conftest.py`、`tests/{contract,integration,unit}/__init__.py`、`tests/contract/{README.md,test_agent_suggestion,test_enx_paths,test_health,test_openapi,test_schemas}.py`、`tests/integration/{conftest,test_notebook_api}.py`、`tests/unit/{test_asset_compensation,test_authorization,test_database_session,test_object_storage,test_router_security}.py`
+
+**配置与文档（12 个新增 + 4 个修改）**：`.github/workflows/ci.yml`、`.gitignore`、`.pre-commit-config.yaml`、`.python-version`、`docker-compose.yml`、`pyproject.toml`、`pyrightconfig.json`、`schemas/*.schema.json`（5 个）、`examples/*.json`（4 个）、`docs/{04-api,06-quality,handoff}/*`（多个）、`HUMAN_DECISIONS.md`、`CHANGELOG.md`、`START_HERE.md`
+
+### Review gap fix 轮（本 commit）：修改文件
 
 | 文件 | 操作 | 说明 |
 |------|------|------|
-| `.gitignore` | 编辑 | 添加 `data/storage/` |
-| `.github/workflows/ci.yml` | 重写 | 添加 PG17 integration job + 补充 unit 测试 |
-| `docs/handoff/PHASE_1A_BASELINE_FREEZE.md` | 新建 | 本报告 |
-| `CHANGELOG.md` | 编辑 | 添加冻结候选条目 |
+| `src/ekp/api/deps.py` | 编辑 | 默认 LocalFilesystemObjectStorage + 惰性缓存 provider |
+| `src/ekp/api/app.py` | 编辑 | trace_id 中间件 + 统一异常处理 |
+| `src/ekp/api/errors.py` | **新增** | ErrorResponse schema、异常处理器 |
+| `src/ekp/modules/notebook/router.py` | 编辑 | 资产 Idempotency-Key + trace_id 注入 |
+| `src/ekp/modules/notebook/service.py` | 编辑 | 资产幂等 + trace_id 传播 + object_version 修复 |
+| `docs/04-api/openapi.yaml` | 编辑 | ErrorResponse schema + 全写操作 Idempotency-Key |
+| `.github/workflows/ci.yml` | 编辑 | pg_isready fix + pre-commit job |
+| `docs/handoff/CODEX_TAKEOVER_AUDIT.md` | 编辑 | trailing whitespace 清理 |
+| `docs/handoff/PHASE_1A_BASELINE_FREEZE.md` | 编辑 | 报告更新 |
+| `tests/unit/test_object_storage.py` | 编辑 | +5 DI 默认值测试 |
+| `tests/contract/test_openapi.py` | 编辑 | +3 契约测试 |
+| `tests/unit/test_asset_compensation.py` | 编辑 | 修复 mock 支持 session.get() |
+| `tests/unit/test_error_structure.py` | **新增** | +10 统一错误格式测试 |
 
-业务代码、测试、迁移和模型均未修改。
+### 注意
 
-## 14. 建议纳入基线的未跟踪文件
+上表的 4 文件清单（.gitignore, ci.yml, PHASE_1A 报告, CHANGELOG）仅描述 599edba 提交前最后一轮人工操作，**不是完整 PR 范围**。完整 `master...HEAD` 范围见上。
 
-以下清单来自 `git ls-files --others --exclude-standard` 的真实输出（67 个文件）：
+## 14. 已纳入基线的新增文件
+
+以下清单已通过 commit `599edba` 纳入 Git 跟踪（67 个新增工程文件）：
 
 ### 源代码 — `src/ekp/`
 
@@ -314,50 +357,57 @@ docs/handoff/CODEX_TAKEOVER_AUDIT.md
 docs/handoff/PHASE_1A_BASELINE_FREEZE.md
 ```
 
-总计：**67 个未跟踪文件**，已逐项与 `git ls-files --others --exclude-standard` 比对一致。
+总计：**67 个新增工程文件**，已通过 commit `599edba` 纳入 Git 跟踪。
 
-## 15. 待人工决策与阻塞项
+## 15. 待人工决策、阻塞项与验收条件
 
-### 阻塞项
+### 冻结条件（正式）
 
-| 阻塞 | 描述 |
-|------|------|
-| **PG17 远程 CI 未运行** | CI 配置已完成，但无法在本环境触发 GitHub Actions。需授权 commit/push 后在 `pgvector/pgvector:pg17` 上实际运行并全部通过。在此之前 Phase 1A 为冻结候选，不得标记为正式冻结。 |
+在以下全部满足后，Phase 1A 正式冻结：
 
-### 待决策
+1. ⬜ 最新 PR head 的 PG17 CI 全部通过（static-and-unit + integration-tests）
+2. ⬜ Codex 审查通过（本 review gap fix 的验收审查）
+3. ⬜ PR #1 合并到 master
 
-| 决策 | 状态 | 参考 |
+### 已登记治理债务（不阻塞本次合并）
+
+| 债务 | 状态 | 参考 |
 |------|------|------|
 | HD-020：PostgreSQL trigger 强化版本不可变 | OPEN | `HUMAN_DECISIONS.md` |
 | HD-021：资产两阶段提交或持久化 cleanup | OPEN | `HUMAN_DECISIONS.md` |
 
-### 建议 commit message
+HD-020 和 HD-021 是已登记的后续治理债务，不新增为本次合并阻塞条件。
+
+### Review gap fix 轮验收条件
+
+1. ✅ 默认对象存储改为 LocalFilesystemObjectStorage，InMemory 不再作为生产默认
+2. ✅ 资产上传要求 Idempotency-Key，支持幂等重放
+3. ✅ 统一错误结构（code/message/details/trace_id）+ X-Trace-Id 头
+4. ✅ 三种写行为 trace_id 写入 ProvenanceEvent，stroke/asset object_version 使用 current_version
+5. ✅ CI：pg_isready -U ekp -d ekp_test + pre-commit run --all-files
+6. ⬜ `git diff --check master...HEAD` 零 trailing whitespace（commit 后验证）
+7. ⬜ GitHub Actions CI 在 PG17 上通过（push 后触发）
+
+### MinIO/S3 明确排除
+
+MinIO/S3 adapter 集成测试尚未进入 Phase 1A 范围。本次未添加 MinIO、boto、新数据库或其他基础设施依赖，也不声称已覆盖。对象存储运行时默认使用本地文件系统，通过 `OBJECT_STORAGE_ROOT` 环境变量配置。
+
+### 建议 commit message（review gap fix）
 
 ```
-feat: establish Phase 1A notebook backend baseline and add PG17 CI
+fix: close Phase 1A review gaps
 
-- 9 business tables with Alembic migration (001_initial_schema)
-- 4 Notebook API endpoints with deny-by-default authorization
-- actor/operation/key idempotency with cross-experiment protection
-- NotebookSession deterministic session→experiment binding
-- Server-generated object keys with path traversal protection
-- Asset compensation with OrphanedObjectError on double failure
-- ExperimentVersion append-only SQLAlchemy guard
-- API transaction auto-commit/rollback
-- 99 contract + unit tests passing locally
-- CI workflow with PG17 + pgvector integration job
-- .gitignore: add data/storage/
+- Default object storage to LocalFilesystemObjectStorage (OBJECT_STORAGE_ROOT env)
+- Require Idempotency-Key on asset upload with fingerprint-based replay
+- Unified error structure: code/message/details/trace_id + X-Trace-Id header
+- Write trace_id into ProvenanceEvent for all three user write operations
+- Use Experiment.current_version for stroke/asset provenance object_version
+- CI: pg_isready -U ekp -d ekp_test, pre-commit run --all-files
+- Fix trailing whitespace in handoff markdown files
+- 117 contract + unit tests passing locally (+15 new)
+- Update PHASE_1A_BASELINE_FREEZE.md with PR scope, CI evidence, and freeze conditions
 
-PG17 CI remote verification: pending GitHub Actions run.
+PG17 CI re-verification required after push.
 
 Co-Authored-By: Claude <noreply@anthropic.com>
 ```
-
-### 验收条件
-
-在以下全部满足前，Phase 1A 为「冻结候选」：
-
-1. ⬜ GitHub Actions CI 在 `pgvector/pgvector:pg17` 上实际通过（static-and-unit + integration-tests）
-2. ⬜ 人工审阅本报告和完整工作树
-3. ⬜ 将 67 个未跟踪文件纳入 Git
-4. ⬜ 为 HD-020、HD-021 指定决策人和截止点

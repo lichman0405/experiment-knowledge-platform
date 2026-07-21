@@ -24,6 +24,8 @@ def _failing_session(experiment: Experiment) -> Mock:
 
     session = Mock()
     session.execute = AsyncMock(side_effect=[authorized_result, unique_result])
+    # session.get() returns the experiment for provenance version lookup
+    session.get = AsyncMock(return_value=experiment)
     session.flush = AsyncMock(side_effect=RuntimeError("database write failed"))
     return session
 

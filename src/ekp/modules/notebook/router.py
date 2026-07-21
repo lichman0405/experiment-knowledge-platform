@@ -6,7 +6,13 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ekp.api.deps import CurrentActor, ObjectStorage, get_current_actor, get_object_storage
+from ekp.api.deps import (
+    CurrentActor,
+    ObjectStorage,
+    get_current_actor,
+    get_object_storage,
+    get_trace_id,
+)
 from ekp.infrastructure.database.engine import get_session
 from ekp.modules.notebook.schemas import (
     AssetUploadResponse,
@@ -52,6 +58,7 @@ async def create_experiment_endpoint(
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
     session: Annotated[AsyncSession, Depends(get_session)],
     actor: Annotated[CurrentActor, Depends(get_current_actor)],
+    trace_id: Annotated[str, Depends(get_trace_id)],
 ):
     try:
         return await create_experiment(
@@ -59,6 +66,7 @@ async def create_experiment_endpoint(
             actor=actor,
             body=body,
             idempotency_key=idempotency_key,
+            trace_id=trace_id,
         )
     except IdempotencyConflictError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
@@ -102,6 +110,7 @@ async def append_stroke_events_endpoint(
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
     session: Annotated[AsyncSession, Depends(get_session)],
     actor: Annotated[CurrentActor, Depends(get_current_actor)],
+    trace_id: Annotated[str, Depends(get_trace_id)],
 ):
     eid = _validate_uuid(experiment_id, "experiment_id")
 
@@ -112,6 +121,7 @@ async def append_stroke_events_endpoint(
             experiment_id=eid,
             body=body,
             idempotency_key=idempotency_key,
+            trace_id=trace_id,
         )
     except ExperimentNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
@@ -137,9 +147,11 @@ async def upload_asset_endpoint(
     experiment_id: str,
     file: Annotated[UploadFile, File()],
     asset_type: Annotated[str, Form()],
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
     session: Annotated[AsyncSession, Depends(get_session)],
     actor: Annotated[CurrentActor, Depends(get_current_actor)],
     storage: Annotated[ObjectStorage, Depends(get_object_storage)],
+    trace_id: Annotated[str, Depends(get_trace_id)],
 ):
     eid = _validate_uuid(experiment_id, "experiment_id")
 
@@ -168,12 +180,16 @@ async def upload_asset_endpoint(
             filename=filename,
             asset_type=asset_type,
             mime_type=content_type,
+            idempotency_key=idempotency_key,
+            trace_id=trace_id,
         )
     except ExperimentNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     except ForbiddenError as e:
         raise HTTPException(status_code=403, detail=str(e)) from e
     except AssetOverwriteError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    except IdempotencyConflictError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e

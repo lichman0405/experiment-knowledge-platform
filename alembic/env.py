@@ -14,8 +14,8 @@ from alembic import context
 # Ensure src/ is on the path so we can import ekp
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from ekp.infrastructure.database.models import Base  # noqa: E402
 from ekp.infrastructure.database.config import get_database_config  # noqa: E402
+from ekp.infrastructure.database.models import Base  # noqa: E402
 
 # Alembic Config object
 config = context.config

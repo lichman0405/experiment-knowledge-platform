@@ -1,8 +1,8 @@
 # Phase 1A Codex 接管审计与稳定化报告
 
-日期：2026-07-21  
-审计对象：Experiment Knowledge Platform 0.2.0 工作树  
-基线提交：`cc8c68c docs: freeze v0.2 technical architecture`  
+日期：2026-07-21
+审计对象：Experiment Knowledge Platform 0.2.0 工作树
+基线提交：`cc8c68c docs: freeze v0.2 technical architecture`
 执行范围：Phase 1A Takeover Audit & Stabilization
 
 ## 1. 结论

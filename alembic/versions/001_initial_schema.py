@@ -5,7 +5,7 @@ Revises: None
 Create Date: 2026-07-21
 """
 
-from typing import Sequence, Union
+from collections.abc import Sequence
 
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
@@ -14,9 +14,9 @@ from alembic import op
 
 # revision identifiers
 revision: str = "001"
-down_revision: Union[str, None] = None
-branch_labels: Union[Sequence[str], None] = None
-depends_on: Union[Sequence[str], None] = None
+down_revision: str | None = None
+branch_labels: Sequence[str] | None = None
+depends_on: Sequence[str] | None = None
 
 
 def upgrade() -> None:
@@ -71,9 +71,7 @@ def upgrade() -> None:
         sa.Column("source_type", sa.String(32), nullable=False, server_default="api"),
         sa.Column("parent_version", sa.Integer(), nullable=True),
         sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint(
-            "experiment_id", "version_number", name="uq_experiment_version"
-        ),
+        sa.UniqueConstraint("experiment_id", "version_number", name="uq_experiment_version"),
         sa.CheckConstraint("version_number >= 1", name="ck_experiment_version_number"),
     )
     op.create_index(
@@ -172,9 +170,7 @@ def upgrade() -> None:
         ),
         sa.CheckConstraint("sequence_no >= 0", name="ck_stroke_event_sequence"),
     )
-    op.create_index(
-        "ix_stroke_events_experiment_id", "stroke_events", ["experiment_id"]
-    )
+    op.create_index("ix_stroke_events_experiment_id", "stroke_events", ["experiment_id"])
 
     # --- provenance_events ---
     op.create_table(

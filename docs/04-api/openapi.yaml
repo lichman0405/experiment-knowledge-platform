@@ -144,6 +144,11 @@ paths:
       operationId: uploadExperimentAsset
       parameters:
         - $ref: "#/components/parameters/ExperimentId"
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -192,6 +197,11 @@ paths:
       operationId: createExport
       parameters:
         - $ref: "#/components/parameters/ExperimentId"
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            type: string
       responses:
         "202":
           description: Export job created
@@ -206,6 +216,11 @@ paths:
       operationId: submitReview
       parameters:
         - $ref: "#/components/parameters/ExperimentId"
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -229,16 +244,32 @@ paths:
           description: Experiment not found
 
 components:
-  parameters:
-    ExperimentId:
-      in: path
-      name: experiment_id
-      required: true
-      schema:
-        type: string
-        format: uuid
-
   schemas:
+    ErrorResponse:
+      type: object
+      required: [code, message, trace_id]
+      properties:
+        code:
+          type: string
+          description: Machine-readable error code
+          enum:
+            [BAD_REQUEST, UNAUTHORIZED, FORBIDDEN, NOT_FOUND, CONFLICT,
+             VALIDATION_ERROR, INTERNAL_ERROR]
+        message:
+          type: string
+          description: Human-readable error description
+        details:
+          type: array
+          nullable: true
+          items:
+            type: object
+          description: Optional structured error details
+        trace_id:
+          type: string
+          description: >-
+            Server-generated request trace identifier, also returned in the
+            X-Trace-Id response header.
+
     ExperimentSummary:
       type: object
       required: [experiment_id, version, title, experiment_type, status, created_at]
@@ -357,3 +388,12 @@ components:
             session_id:
               type: string
               format: uuid
+
+  parameters:
+    ExperimentId:
+      in: path
+      name: experiment_id
+      required: true
+      schema:
+        type: string
+        format: uuid

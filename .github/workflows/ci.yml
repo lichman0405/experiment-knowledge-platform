@@ -23,6 +23,8 @@ jobs:
         run: ruff format --check src tests
       - name: Pyright
         run: pyright src
+      - name: Pre-commit hooks
+        run: pre-commit run --all-files
       - name: Contract & unit tests
         run: pytest tests/contract tests/unit -v
 
@@ -39,7 +41,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U ekp -d ekp_test"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5

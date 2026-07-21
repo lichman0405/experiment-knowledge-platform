@@ -140,7 +140,7 @@ def test_canonical_event_includes_experiment_id_and_session_id(openapi_spec):
 # ---------------------------------------------------------------------------
 
 
-def test_review_request_excludes_reviewer_id(openapi_spec):
+def test_openapi_review_request_excludes_reviewer_id(openapi_spec):
     """Review request body must NOT include reviewer_id — server sets it from CurrentActor."""
     review_body = (
         openapi_spec["paths"]["/experiments/{experiment_id}/reviews"]["post"]
@@ -153,3 +153,67 @@ def test_review_request_excludes_reviewer_id(openapi_spec):
     assert "reviewer_id" not in properties
     assert "experiment_version" in review_body.get("required", [])
     assert "decision" in review_body.get("required", [])
+
+
+# ---------------------------------------------------------------------------
+# Asset endpoint Idempotency-Key
+# ---------------------------------------------------------------------------
+
+
+def test_openapi_asset_upload_requires_idempotency_key(openapi_spec):
+    """POST /experiments/{experiment_id}/assets must require Idempotency-Key."""
+    post_op = openapi_spec["paths"]["/experiments/{experiment_id}/assets"]["post"]
+    params = post_op.get("parameters", [])
+    idem_key = [p for p in params if p.get("name") == "Idempotency-Key"]
+    assert len(idem_key) == 1
+    assert idem_key[0]["required"] is True
+
+
+# ---------------------------------------------------------------------------
+# Every write operation must declare required Idempotency-Key
+# ---------------------------------------------------------------------------
+
+
+_WRITE_METHODS = {"post", "put", "patch", "delete"}
+
+
+def test_every_write_operation_requires_idempotency_key(openapi_spec):
+    """Every POST/PUT/PATCH/DELETE operation in the OpenAPI spec must declare
+    a required Idempotency-Key header parameter.
+
+    Phase 1B endpoints that are declared but not yet implemented are still
+    checked — only the contract is enforced here, not the implementation.
+    """
+    violations: list[str] = []
+    for path, methods in openapi_spec["paths"].items():
+        for method, operation in methods.items():
+            if method not in _WRITE_METHODS:
+                continue
+            params = operation.get("parameters", [])
+            idem_params = [p for p in params if p.get("name") == "Idempotency-Key"]
+            if not idem_params:
+                violations.append(f"{method.upper()} {path}: missing Idempotency-Key")
+            elif not idem_params[0].get("required", False):
+                violations.append(f"{method.upper()} {path}: Idempotency-Key is not required")
+
+    assert not violations, (
+        "The following write operations in OpenAPI are missing a required "
+        "Idempotency-Key header:\n" + "\n".join(violations)
+    )
+
+
+# ---------------------------------------------------------------------------
+# Unified error response schema
+# ---------------------------------------------------------------------------
+
+
+def test_openapi_has_error_response_schema(openapi_spec):
+    """The OpenAPI spec must define an ErrorResponse schema."""
+    schemas = openapi_spec["components"]["schemas"]
+    assert "ErrorResponse" in schemas
+    error_schema = schemas["ErrorResponse"]
+    assert "code" in error_schema["required"]
+    assert "message" in error_schema["required"]
+    assert "trace_id" in error_schema["required"]
+    assert "code" in error_schema["properties"]
+    assert "trace_id" in error_schema["properties"]

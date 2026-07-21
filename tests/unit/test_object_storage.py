@@ -1,10 +1,11 @@
-"""Unit tests: ObjectStorage adapter contract."""
+"""Unit tests: ObjectStorage adapter contract and dependency injection defaults."""
 
 import hashlib
 import tempfile
 
 import pytest
 
+from ekp.api.deps import get_object_storage, reset_object_storage
 from ekp.infrastructure.object_storage.base import ObjectStorage
 from ekp.infrastructure.object_storage.filesystem import LocalFilesystemObjectStorage
 from ekp.infrastructure.object_storage.memory import InMemoryObjectStorage
@@ -170,5 +171,69 @@ def test_filesystem_rejects_non_relative_object_keys(key: str) -> None:
         fs = LocalFilesystemObjectStorage(root=tempfile.mkdtemp())
         with pytest.raises(ValueError):
             await fs.put(key, b"data")
+
+    asyncio.run(run())
+
+
+# ---------------------------------------------------------------------------
+# Dependency injection defaults
+# ---------------------------------------------------------------------------
+
+
+def test_default_storage_is_local_filesystem() -> None:
+    """The runtime default object storage is LocalFilesystemObjectStorage,
+    never InMemoryObjectStorage."""
+    reset_object_storage()
+    storage = get_object_storage()
+    assert isinstance(storage, LocalFilesystemObjectStorage)
+    assert not isinstance(storage, InMemoryObjectStorage)
+
+
+def test_object_storage_root_defaults_to_data_storage(monkeypatch) -> None:
+    """When OBJECT_STORAGE_ROOT is unset, the default root is ./data/storage."""
+    monkeypatch.delenv("OBJECT_STORAGE_ROOT", raising=False)
+    reset_object_storage()
+    storage = get_object_storage()
+    root_path = storage._root.resolve()
+    assert root_path.name == "storage"
+    assert root_path.parent.name == "data"
+
+
+def test_object_storage_root_from_env(monkeypatch, tmp_path) -> None:
+    """OBJECT_STORAGE_ROOT env var sets the storage root directory."""
+    custom_root = tmp_path / "custom_storage"
+    monkeypatch.setenv("OBJECT_STORAGE_ROOT", str(custom_root))
+    reset_object_storage()
+    storage = get_object_storage()
+    assert storage._root.resolve() == custom_root.resolve()
+
+
+def test_object_storage_singleton_is_lazy_cached() -> None:
+    """get_object_storage() returns the same instance across calls."""
+    reset_object_storage()
+    s1 = get_object_storage()
+    s2 = get_object_storage()
+    assert s1 is s2
+
+
+def test_same_root_persistence() -> None:
+    """Writing with one instance and reading with another (same root)
+    demonstrates persistent storage behavior."""
+    import asyncio
+
+    async def run() -> None:
+        root = tempfile.mkdtemp(prefix="ekp_persist_test_")
+        try:
+            s1 = LocalFilesystemObjectStorage(root=root)
+            await s1.put("persist/test.dat", b"hello persistence")
+            assert await s1.exists("persist/test.dat")
+
+            s2 = LocalFilesystemObjectStorage(root=root)
+            assert await s2.exists("persist/test.dat")
+            assert await s2.get("persist/test.dat") == b"hello persistence"
+        finally:
+            import shutil
+
+            shutil.rmtree(root, ignore_errors=True)
 
     asyncio.run(run())

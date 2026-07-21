@@ -216,6 +216,7 @@ async def create_experiment(
     actor: CurrentActor,
     body: CreateExperimentRequest,
     idempotency_key: str,
+    trace_id: str | None = None,
 ) -> ExperimentResponse:
     """Create an experiment with version 1, provenance, and outbox in one transaction."""
     request_dict = body.model_dump()
@@ -287,6 +288,7 @@ async def create_experiment(
             "experiment",
             str(exp_id),
             object_version=1,
+            trace_id=trace_id,
         )
     )
 
@@ -384,6 +386,7 @@ async def append_stroke_events(
     experiment_id: uuid.UUID,
     body: StrokeEventsRequest,
     idempotency_key: str,
+    trace_id: str | None = None,
 ) -> StrokeEventsResponse:
     """Append stroke events, mapping REST DTOs to canonical domain events."""
     request_dict = {
@@ -484,12 +487,18 @@ async def append_stroke_events(
 
     # Provenance for the batch
     if accepted > 0:
+        # Use the experiment's current_version for object_version
+        exp = await session.get(Experiment, experiment_id)
+        object_version = exp.current_version if exp else None
+
         session.add(
             _provenance(
                 actor,
                 "stroke_events.appended",
                 "experiment",
                 str(experiment_id),
+                object_version=object_version,
+                trace_id=trace_id,
                 details={"accepted": accepted, "duplicate": duplicate, "rejected": rejected},
             )
         )
@@ -523,13 +532,43 @@ async def upload_asset(
     filename: str,
     asset_type: str,
     mime_type: str | None = None,
+    idempotency_key: str | None = None,
+    trace_id: str | None = None,
 ) -> AssetUploadResponse:
-    """Upload an asset with SHA-256 verification. No overwrites."""
+    """Upload an asset with SHA-256 verification. No overwrites.
+
+    When ``idempotency_key`` is provided, the upload is idempotent:
+    - same actor+key+fingerprint → cached AssetUploadResponse, no new writes
+    - same actor+key+different fingerprint → IdempotencyConflictError (409)
+    - different actors may reuse the same key
+    """
     await _get_authorized_experiment(session, experiment_id, actor)
 
     sha256_hash = hashlib.sha256(file_data).hexdigest()
-    asset_id = uuid.uuid4()
     safe_filename = _safe_asset_filename(filename)
+
+    # Build idempotency fingerprint
+    fingerprint = {
+        "experiment_id": str(experiment_id),
+        "sha256": sha256_hash,
+        "filename": safe_filename,
+        "asset_type": asset_type,
+        "mime_type": mime_type,
+    }
+
+    # Check idempotency when a key is provided
+    if idempotency_key:
+        existing = await _check_and_save_idempotency(
+            session,
+            actor.actor_id,
+            idempotency_key,
+            "upload_asset",
+            fingerprint,
+        )
+        if existing is not None and existing.response_body:
+            return AssetUploadResponse(**existing.response_body)
+
+    asset_id = uuid.uuid4()
     object_key = f"experiments/{experiment_id}/assets/{asset_id}/{safe_filename}"
 
     # Check object_key uniqueness
@@ -574,6 +613,10 @@ async def upload_asset(
     )
     session.add(asset)
 
+    # Look up current experiment version for provenance
+    exp_for_prov = await session.get(Experiment, experiment_id)
+    object_version = exp_for_prov.current_version if exp_for_prov else None
+
     # Provenance
     session.add(
         _provenance(
@@ -581,6 +624,8 @@ async def upload_asset(
             "asset.uploaded",
             "asset",
             str(asset_id),
+            object_version=object_version,
+            trace_id=trace_id,
             details={"experiment_id": str(experiment_id), "object_key": object_key},
         )
     )
@@ -600,7 +645,7 @@ async def upload_asset(
             ) from cleanup_error
         raise database_error
 
-    return AssetUploadResponse(
+    response = AssetUploadResponse(
         asset_id=asset_id,
         experiment_id=experiment_id,
         asset_type=asset_type,
@@ -610,3 +655,18 @@ async def upload_asset(
         mime_type=mime_type,
         created_at=now,
     )
+
+    # Persist idempotency record and response
+    if idempotency_key:
+        response_dict = response.model_dump(mode="json")
+        await _save_idempotency(
+            session,
+            actor.actor_id,
+            idempotency_key,
+            "upload_asset",
+            fingerprint,
+            201,
+            response_dict,
+        )
+
+    return response

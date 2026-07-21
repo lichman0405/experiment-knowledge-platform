@@ -1,12 +1,13 @@
-"""Dependency injection — CurrentActor, database session, object storage."""
+"""Dependency injection — CurrentActor, database session, object storage, trace_id."""
 
+import os
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 from ekp.infrastructure.object_storage.base import ObjectStorage
-from ekp.infrastructure.object_storage.memory import InMemoryObjectStorage
+from ekp.infrastructure.object_storage.filesystem import LocalFilesystemObjectStorage
 
 
 @dataclass
@@ -37,14 +38,36 @@ class ObjectStorageProvider(Protocol):
     def __call__(self) -> ObjectStorage: ...
 
 
-# Defaults — tests override these via FastAPI dependency_overrides.
-_default_storage: ObjectStorage = InMemoryObjectStorage()
+# Lazy/cached singleton — avoids creating a new instance on every dependency call.
+# Tests override this via FastAPI dependency_overrides.
+_storage: ObjectStorage | None = None
 
 
 def get_object_storage() -> ObjectStorage:
-    return _default_storage
+    """Return the configured ObjectStorage instance.
+
+    Runtime default: LocalFilesystemObjectStorage rooted at OBJECT_STORAGE_ROOT
+    (default ``./data/storage``). InMemoryObjectStorage is never used as a
+    production default; it is available only through explicit test overrides.
+    """
+    global _storage
+    if _storage is None:
+        root = os.getenv("OBJECT_STORAGE_ROOT", "./data/storage")
+        _storage = LocalFilesystemObjectStorage(root=root)
+    return _storage
+
+
+def reset_object_storage() -> None:
+    """Reset the cached storage instance (for testing)."""
+    global _storage
+    _storage = None
 
 
 def get_current_actor() -> CurrentActor:
     """Deny by default until an authentication adapter injects an actor."""
     raise HTTPException(status_code=401, detail="Authentication required")
+
+
+def get_trace_id(request: Request) -> str:
+    """FastAPI dependency: return the request trace_id set by TraceIdMiddleware."""
+    return getattr(request.state, "trace_id", "unknown")
