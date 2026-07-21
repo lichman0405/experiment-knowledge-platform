@@ -1,0 +1,155 @@
+"""Contract tests: OpenAPI specification.
+
+Validates that the OpenAPI document is well-formed, internally consistent,
+and follows the REST layering rules.
+"""
+
+
+def test_openapi_spec_loads(openapi_spec):
+    """The OpenAPI YAML file must parse to a dict."""
+    assert isinstance(openapi_spec, dict)
+    assert "openapi" in openapi_spec
+
+
+def test_openapi_version_is_3_1(openapi_spec):
+    assert openapi_spec["openapi"] == "3.1.0"
+
+
+def test_openapi_info_version_is_0_2(openapi_spec):
+    assert openapi_spec["info"]["version"] == "0.2.0"
+
+
+def test_openapi_has_info(openapi_spec):
+    info = openapi_spec.get("info", {})
+    assert "title" in info
+    assert "version" in info
+
+
+def test_openapi_has_paths(openapi_spec):
+    paths = openapi_spec.get("paths", {})
+    assert isinstance(paths, dict)
+    assert len(paths) > 0
+
+
+def test_openapi_has_health_and_ready(openapi_spec):
+    assert "/health" in openapi_spec["paths"]
+    assert "/ready" in openapi_spec["paths"]
+
+
+def test_openapi_has_experiments_endpoint(openapi_spec):
+    assert "/experiments" in openapi_spec["paths"]
+
+
+def test_openapi_has_experiment_get_endpoint(openapi_spec):
+    assert "/experiments/{experiment_id}" in openapi_spec["paths"]
+
+
+def test_openapi_has_stroke_events_endpoint(openapi_spec):
+    assert "/experiments/{experiment_id}/stroke-events" in openapi_spec["paths"]
+
+
+def test_openapi_has_assets_endpoint(openapi_spec):
+    assert "/experiments/{experiment_id}/assets" in openapi_spec["paths"]
+
+
+def test_openapi_has_suggestions_endpoint(openapi_spec):
+    assert "/experiments/{experiment_id}/suggestions" in openapi_spec["paths"]
+
+
+def test_openapi_has_exports_endpoint(openapi_spec):
+    assert "/experiments/{experiment_id}/exports" in openapi_spec["paths"]
+
+
+def test_openapi_has_reviews_endpoint(openapi_spec):
+    assert "/experiments/{experiment_id}/reviews" in openapi_spec["paths"]
+
+
+def test_openapi_paths_have_operation_ids(openapi_spec):
+    for path, methods in openapi_spec["paths"].items():
+        for method, operation in methods.items():
+            if method in ("parameters", "servers", "summary", "description"):
+                continue
+            assert "operationId" in operation, f"{method.upper()} {path} is missing operationId"
+
+
+def test_openapi_create_experiment_requires_idempotency_key(openapi_spec):
+    post_op = openapi_spec["paths"]["/experiments"]["post"]
+    params = post_op.get("parameters", [])
+    idem_key = [p for p in params if p.get("name") == "Idempotency-Key"]
+    assert len(idem_key) == 1
+    assert idem_key[0]["required"] is True
+
+
+def test_create_experiment_request_cannot_spoof_actor(openapi_spec):
+    request_schema = openapi_spec["paths"]["/experiments"]["post"]["requestBody"]["content"][
+        "application/json"
+    ]["schema"]
+    properties = request_schema.get("properties", {})
+
+    assert "created_by" not in properties
+    assert request_schema.get("additionalProperties") is False
+
+
+def test_openapi_stroke_events_requires_idempotency_key(openapi_spec):
+    post_op = openapi_spec["paths"]["/experiments/{experiment_id}/stroke-events"]["post"]
+    params = post_op.get("parameters", [])
+    idem_key = [p for p in params if p.get("name") == "Idempotency-Key"]
+    assert len(idem_key) == 1
+    assert idem_key[0]["required"] is True
+
+
+def test_openapi_components_section_exists(openapi_spec):
+    components = openapi_spec.get("components", {})
+    assert "schemas" in components
+    assert "parameters" in components
+
+
+# ---------------------------------------------------------------------------
+# StrokeEvent REST layering tests
+# ---------------------------------------------------------------------------
+
+
+def test_stroke_event_dto_excludes_experiment_id(openapi_spec):
+    """StrokeEventDTO must NOT include experiment_id — it comes from the URL path."""
+    dto = openapi_spec["components"]["schemas"]["StrokeEventDTO"]
+    assert "experiment_id" not in dto.get("properties", {})
+    assert "session_id" not in dto.get("properties", {})
+
+
+def test_stroke_events_request_includes_session_id(openapi_spec):
+    """The wrapping StrokeEventsRequest must include session_id."""
+    req = openapi_spec["components"]["schemas"]["StrokeEventsRequest"]
+    assert "session_id" in req.get("required", [])
+
+
+def test_stroke_events_request_includes_events_array(openapi_spec):
+    req = openapi_spec["components"]["schemas"]["StrokeEventsRequest"]
+    assert "events" in req.get("required", [])
+
+
+def test_canonical_event_includes_experiment_id_and_session_id(openapi_spec):
+    """StrokeEventCanonical must include both experiment_id and session_id."""
+    canonical = openapi_spec["components"]["schemas"]["StrokeEventCanonical"]
+    # The canonical event merges the DTO with required experiment_id and session_id
+    assert "experiment_id" in canonical["allOf"][1]["required"]
+    assert "session_id" in canonical["allOf"][1]["required"]
+
+
+# ---------------------------------------------------------------------------
+# Review endpoint — no reviewer_id in request body
+# ---------------------------------------------------------------------------
+
+
+def test_review_request_excludes_reviewer_id(openapi_spec):
+    """Review request body must NOT include reviewer_id — server sets it from CurrentActor."""
+    review_body = (
+        openapi_spec["paths"]["/experiments/{experiment_id}/reviews"]["post"]
+        .get("requestBody", {})
+        .get("content", {})
+        .get("application/json", {})
+        .get("schema", {})
+    )
+    properties = review_body.get("properties", {})
+    assert "reviewer_id" not in properties
+    assert "experiment_version" in review_body.get("required", [])
+    assert "decision" in review_body.get("required", [])

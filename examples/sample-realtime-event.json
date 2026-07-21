@@ -8,11 +8,6 @@
   "page_id": "page-001",
   "payload": {
     "asset_id": "page-001-snapshot-003",
-    "region": [
-      250,
-      350,
-      900,
-      600
-    ]
+    "region": [250, 350, 900, 600]
   }
 }

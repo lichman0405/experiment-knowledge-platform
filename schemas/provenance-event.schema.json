@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://example.local/schemas/provenance-event.schema.json",
+  "$id": "urn:ekp:schema:provenance-event:0.2.0",
   "title": "Provenance Event",
   "type": "object",
   "additionalProperties": false,

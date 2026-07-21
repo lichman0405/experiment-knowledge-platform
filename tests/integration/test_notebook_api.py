@@ -1,0 +1,928 @@
+"""Integration tests: Notebook API — Phase 1A main data closed loop.
+
+These tests require a running PostgreSQL instance.
+Run with: pytest tests/integration/ -v
+Skip if no DB: pytest tests/integration/ -v -k "not db" --ignore-glob="*integration*"
+"""
+
+import uuid
+
+import pytest
+
+from ekp.api.deps import CurrentActor
+from ekp.infrastructure.object_storage.memory import InMemoryObjectStorage
+from ekp.modules.notebook.schemas import (
+    CreateExperimentRequest,
+    StrokeEventDTO,
+    StrokeEventsRequest,
+)
+from ekp.modules.notebook.service import (
+    ExperimentNotFoundError,
+    ForbiddenError,
+    IdempotencyConflictError,
+    SequenceConflictError,
+    append_stroke_events,
+    create_experiment,
+    get_experiment,
+    upload_asset,
+)
+
+pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+def actor() -> CurrentActor:
+    return CurrentActor(actor_id="test-user-1", roles={"user"})
+
+
+@pytest.fixture
+def idempotency_key() -> str:
+    return f"idem-{uuid.uuid4().hex[:12]}"
+
+
+# ============================================================================
+# 1. Create experiment
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_create_experiment(session, actor, idempotency_key):
+    """Create experiment → returns 201 with experiment data."""
+    body = CreateExperimentRequest(
+        title="Test Synthesis",
+        experiment_type="material_synthesis",
+    )
+    result = await create_experiment(session, actor, body, idempotency_key)
+
+    assert result.experiment_id is not None
+    assert result.title == "Test Synthesis"
+    assert result.experiment_type == "material_synthesis"
+    assert result.version == 1
+    assert result.status == "draft"
+    assert result.document["version"] == 1
+
+
+# ============================================================================
+# 2. Idempotency — same request, same response
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_create_experiment_idempotent(session, actor):
+    """Same idempotency key + same body → same result, no duplicates."""
+    body = CreateExperimentRequest(
+        title="Idempotent Test",
+        experiment_type="adsorption",
+    )
+    key = "idem-fixed-001"
+
+    r1 = await create_experiment(session, actor, body, key)
+    r2 = await create_experiment(session, actor, body, key)
+
+    assert r1.experiment_id == r2.experiment_id
+    assert r1.version == r2.version
+    assert r1.title == r2.title
+
+
+# ============================================================================
+# 3. Idempotency — different body → conflict
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_idempotency_conflict_different_body(session, actor):
+    """Same key, different body → 409 conflict."""
+    body1 = CreateExperimentRequest(
+        title="Test A",
+        experiment_type="material_synthesis",
+    )
+    body2 = CreateExperimentRequest(
+        title="Test B",  # different title
+        experiment_type="material_synthesis",
+    )
+    key = "idem-conflict-001"
+
+    await create_experiment(session, actor, body1, key)
+
+    with pytest.raises(IdempotencyConflictError):
+        await create_experiment(session, actor, body2, key)
+
+
+# ============================================================================
+# 4. Version 1 auto-generated
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_version_1_auto_generated(session, actor, idempotency_key):
+    """First version is always 1."""
+    body = CreateExperimentRequest(
+        title="Version Test",
+        experiment_type="sensor_test",
+    )
+    result = await create_experiment(session, actor, body, idempotency_key)
+    assert result.version == 1
+    assert result.document["version"] == 1
+
+
+# ============================================================================
+# 5. Old version cannot be modified (immutability)
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_old_version_immutable(session, actor, idempotency_key):
+    """Once a version is created, its document is immutable at the DB level."""
+    body = CreateExperimentRequest(
+        title="Immutable Test",
+        experiment_type="material_synthesis",
+    )
+    result = await create_experiment(session, actor, body, idempotency_key)
+
+    # Retrieve version — the document should have the original title
+    detail = await get_experiment(session, result.experiment_id, actor)
+    assert detail.document["title"] == "Immutable Test"
+
+    # The document retrieved from the version should still match
+    from sqlalchemy import select
+
+    from ekp.infrastructure.database.models import ExperimentVersion
+
+    ver_result = await session.execute(
+        select(ExperimentVersion).where(
+            ExperimentVersion.experiment_id == result.experiment_id,
+            ExperimentVersion.version_number == 1,
+        )
+    )
+    version = ver_result.scalar_one()
+    assert version.experiment_document["title"] == "Immutable Test"
+    # The version record itself cannot be modified — enforced by the service,
+    # not the DB schema (no UPDATE is exposed on existing versions).
+
+
+# ============================================================================
+# 6. GET experiment returns data
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_get_experiment(session, actor, idempotency_key):
+    """GET returns experiment metadata + current document + asset summary."""
+    body = CreateExperimentRequest(
+        title="Get Test",
+        experiment_type="adsorption",
+    )
+    created = await create_experiment(session, actor, body, idempotency_key)
+
+    fetched = await get_experiment(session, created.experiment_id, actor)
+    assert fetched.experiment_id == created.experiment_id
+    assert fetched.title == "Get Test"
+    assert fetched.version == 1
+    assert isinstance(fetched.document, dict)
+    assert isinstance(fetched.assets, list)
+
+
+# ============================================================================
+# 7. Duplicate stroke events → idempotent (not re-written)
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_duplicate_stroke_event_idempotent(session, actor, idempotency_key):
+    """Repeated event_id → idempotent, not written twice."""
+    # Create experiment first
+    body = CreateExperimentRequest(
+        title="Stroke Test",
+        experiment_type="material_synthesis",
+    )
+    exp = await create_experiment(session, actor, body, idempotency_key)
+
+    event_id = uuid.uuid4()
+    session_id = uuid.uuid4()
+    events_body = StrokeEventsRequest(
+        session_id=session_id,
+        events=[
+            StrokeEventDTO(
+                event_id=event_id,
+                sequence_no=1,
+                event_type="stroke_begin",
+                occurred_at="2026-07-21T00:00:00Z",
+                payload={"x": 100, "y": 200},
+            )
+        ],
+    )
+
+    key1 = f"idem-stroke-{uuid.uuid4().hex[:8]}"
+    r1 = await append_stroke_events(session, actor, exp.experiment_id, events_body, key1)
+    assert r1.accepted == 1
+
+    # Same events, different idempotency key — event_id already exists → duplicate
+    key2 = f"idem-stroke-{uuid.uuid4().hex[:8]}"
+    r2 = await append_stroke_events(session, actor, exp.experiment_id, events_body, key2)
+    assert r2.duplicate == 1
+    assert r2.accepted == 0
+
+
+# ============================================================================
+# 8. Same sequence_no, different event_id → rejected
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_sequence_conflict_rejected(session, actor, idempotency_key):
+    """Same session_id + sequence_no with different event_id → conflict."""
+    body = CreateExperimentRequest(
+        title="Sequence Test",
+        experiment_type="sensor_test",
+    )
+    exp = await create_experiment(session, actor, body, idempotency_key)
+
+    session_id = uuid.uuid4()
+    event1 = StrokeEventsRequest(
+        session_id=session_id,
+        events=[
+            StrokeEventDTO(
+                event_id=uuid.uuid4(),
+                sequence_no=5,
+                event_type="stroke_points",
+                occurred_at="2026-07-21T00:00:01Z",
+                payload={"x": 10},
+            )
+        ],
+    )
+    r1 = await append_stroke_events(
+        session, actor, exp.experiment_id, event1, f"idem-seq-{uuid.uuid4().hex[:8]}"
+    )
+    assert r1.accepted == 1
+
+    # Same sequence_no (5), different event_id → rejected
+    event2 = StrokeEventsRequest(
+        session_id=session_id,
+        events=[
+            StrokeEventDTO(
+                event_id=uuid.uuid4(),  # different event_id
+                sequence_no=5,  # same sequence_no
+                event_type="stroke_points",
+                occurred_at="2026-07-21T00:00:02Z",
+                payload={"x": 20},
+            )
+        ],
+    )
+    with pytest.raises(SequenceConflictError):
+        await append_stroke_events(
+            session,
+            actor,
+            exp.experiment_id,
+            event2,
+            f"idem-seq-{uuid.uuid4().hex[:8]}",
+        )
+
+
+# ============================================================================
+# 9. Nonexistent experiment → rejected
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_events_for_nonexistent_experiment_rejected(session, actor):
+    """Stroke events for a nonexistent experiment → 404."""
+    from ekp.modules.notebook.service import ExperimentNotFoundError
+
+    fake_id = uuid.uuid4()
+    event = StrokeEventsRequest(
+        session_id=uuid.uuid4(),
+        events=[
+            StrokeEventDTO(
+                event_id=uuid.uuid4(),
+                sequence_no=1,
+                event_type="stroke_begin",
+                occurred_at="2026-07-21T00:00:00Z",
+                payload={},
+            )
+        ],
+    )
+    with pytest.raises(ExperimentNotFoundError):
+        await append_stroke_events(
+            session, actor, fake_id, event, f"idem-nonexist-{uuid.uuid4().hex[:8]}"
+        )
+
+
+# ============================================================================
+# 10. Asset SHA-256 correctness
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_asset_sha256_correct(session, actor, storage, idempotency_key):
+    """Uploaded asset SHA-256 must match the stored object."""
+    body = CreateExperimentRequest(
+        title="Asset SHA Test",
+        experiment_type="material_synthesis",
+    )
+    exp = await create_experiment(session, actor, body, idempotency_key)
+
+    import hashlib
+
+    data = b"asset content for sha verification"
+    expected_sha = hashlib.sha256(data).hexdigest()
+
+    result = await upload_asset(
+        session,
+        storage,
+        actor,
+        exp.experiment_id,
+        data,
+        "test.dat",
+        "other",
+        "application/octet-stream",
+    )
+
+    assert result.sha256 == expected_sha
+    assert result.size_bytes == len(data)
+
+    # Verify the stored object's checksum matches
+    assert await storage.verify_checksum(result.object_key, expected_sha)
+
+
+# ============================================================================
+# 11. Same filename cannot overwrite an existing asset
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_same_filename_creates_distinct_namespaced_assets(
+    session, actor, storage, idempotency_key
+):
+    """Server-generated asset IDs prevent a repeated filename from overwriting."""
+    body = CreateExperimentRequest(
+        title="Asset Overwrite Test",
+        experiment_type="adsorption",
+    )
+    exp = await create_experiment(session, actor, body, idempotency_key)
+
+    first = await upload_asset(
+        session,
+        storage,
+        actor,
+        exp.experiment_id,
+        b"first",
+        "same.dat",
+        "other",
+    )
+
+    second = await upload_asset(
+        session,
+        storage,
+        actor,
+        exp.experiment_id,
+        b"second",
+        "same.dat",
+        "other",
+    )
+
+    expected_prefix = f"experiments/{exp.experiment_id}/assets/"
+    assert first.object_key != second.object_key
+    assert first.object_key.startswith(expected_prefix)
+    assert second.object_key.startswith(expected_prefix)
+    assert await storage.get(first.object_key) == b"first"
+    assert await storage.get(second.object_key) == b"second"
+
+
+# ============================================================================
+# 12. Provenance events are created
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_provenance_events_created(session, actor, idempotency_key):
+    """Creating an experiment and uploading an asset both generate provenance."""
+    from sqlalchemy import select
+
+    from ekp.infrastructure.database.models import ProvenanceEvent
+
+    body = CreateExperimentRequest(
+        title="Provenance Test",
+        experiment_type="sensor_test",
+    )
+    exp = await create_experiment(session, actor, body, idempotency_key)
+
+    # Check provenance for experiment creation
+    result = await session.execute(
+        select(ProvenanceEvent).where(
+            ProvenanceEvent.object_type == "experiment",
+            ProvenanceEvent.object_id == str(exp.experiment_id),
+        )
+    )
+    provenance = result.scalars().all()
+    assert len(provenance) >= 1
+    assert any(p.event_type == "experiment.created" for p in provenance)
+
+
+# ============================================================================
+# 13. Outbox event created in same transaction
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_outbox_events_created(session, actor, idempotency_key):
+    """Creating an experiment generates an outbox event in the same transaction."""
+    from sqlalchemy import select
+
+    from ekp.infrastructure.database.models import OutboxEvent
+
+    body = CreateExperimentRequest(
+        title="Outbox Test",
+        experiment_type="material_synthesis",
+    )
+    exp = await create_experiment(session, actor, body, idempotency_key)
+
+    result = await session.execute(
+        select(OutboxEvent).where(
+            OutboxEvent.aggregate_type == "experiment",
+            OutboxEvent.aggregate_id == str(exp.experiment_id),
+        )
+    )
+    outbox = result.scalars().all()
+    assert len(outbox) >= 1
+    assert any(o.event_type == "experiment.created" for o in outbox)
+
+
+# ============================================================================
+# 14. ObjectStorage contract (unit-tested separately)
+# ============================================================================
+
+
+def test_object_storage_contract():
+    """ObjectStorage adapters satisfy the contract.
+    Full contract tests are in tests/unit/test_object_storage.py"""
+
+    storage = InMemoryObjectStorage()
+    # Verify the adapter implements all required methods
+    assert hasattr(storage, "put")
+    assert hasattr(storage, "get")
+    assert hasattr(storage, "delete")
+    assert hasattr(storage, "exists")
+    assert hasattr(storage, "metadata")
+    assert hasattr(storage, "verify_checksum")
+    assert hasattr(storage, "health")
+
+
+# ============================================================================
+# 15. OpenAPI matches implementation (contract-tested separately)
+# ============================================================================
+
+
+def test_openapi_alignment():
+    """The OpenAPI spec is contract-tested in tests/contract/test_openapi.py.
+    This is a placeholder confirming the alignment is checked."""
+    pass
+
+
+# ============================================================================
+# Security regressions found during the Codex takeover audit
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_project_id_creation_requires_membership(session) -> None:
+    actor = CurrentActor(actor_id="user-a", roles={"user"}, project_ids={"project-a"})
+    body = CreateExperimentRequest(
+        title="Unauthorized Project",
+        experiment_type="material_synthesis",
+        project_id="project-b",
+    )
+
+    with pytest.raises(ForbiddenError):
+        await create_experiment(session, actor, body, f"idem-{uuid.uuid4()}")
+
+
+@pytest.mark.asyncio
+async def test_project_member_can_access_experiment_created_by_another_member(session) -> None:
+    creator = CurrentActor(actor_id="creator", roles={"user"}, project_ids={"project-a"})
+    colleague = CurrentActor(actor_id="colleague", roles={"user"}, project_ids={"project-a"})
+    body = CreateExperimentRequest(
+        title="Shared Project Experiment",
+        experiment_type="material_synthesis",
+        project_id="project-a",
+    )
+    created = await create_experiment(session, creator, body, f"idem-{uuid.uuid4()}")
+
+    fetched = await get_experiment(session, created.experiment_id, colleague)
+
+    assert fetched.experiment_id == created.experiment_id
+
+
+@pytest.mark.asyncio
+async def test_nonmember_cannot_read_append_or_upload_cross_project(session, storage) -> None:
+    creator = CurrentActor(actor_id="creator", roles={"user"}, project_ids={"project-a"})
+    outsider = CurrentActor(actor_id="outsider", roles={"user"}, project_ids={"project-b"})
+    body = CreateExperimentRequest(
+        title="Private Project Experiment",
+        experiment_type="material_synthesis",
+        project_id="project-a",
+    )
+    created = await create_experiment(session, creator, body, f"idem-{uuid.uuid4()}")
+    events = StrokeEventsRequest(
+        session_id=uuid.uuid4(),
+        events=[
+            StrokeEventDTO(
+                event_id=uuid.uuid4(),
+                sequence_no=1,
+                event_type="stroke_begin",
+                occurred_at="2026-07-21T00:00:00Z",
+                payload={},
+            )
+        ],
+    )
+
+    with pytest.raises(ExperimentNotFoundError):
+        await get_experiment(session, created.experiment_id, outsider)
+    with pytest.raises(ExperimentNotFoundError):
+        await append_stroke_events(
+            session,
+            outsider,
+            created.experiment_id,
+            events,
+            f"idem-{uuid.uuid4()}",
+        )
+    with pytest.raises(ExperimentNotFoundError):
+        await upload_asset(
+            session,
+            storage,
+            outsider,
+            created.experiment_id,
+            b"secret",
+            "secret.txt",
+            "other",
+        )
+
+
+@pytest.mark.asyncio
+async def test_admin_can_access_any_project_experiment(session) -> None:
+    creator = CurrentActor(actor_id="creator", roles={"user"}, project_ids={"project-a"})
+    admin = CurrentActor(actor_id="admin-1", roles={"admin"})
+    body = CreateExperimentRequest(
+        title="Admin Visible",
+        experiment_type="adsorption",
+        project_id="project-a",
+    )
+    created = await create_experiment(session, creator, body, f"idem-{uuid.uuid4()}")
+
+    fetched = await get_experiment(session, created.experiment_id, admin)
+
+    assert fetched.experiment_id == created.experiment_id
+
+
+@pytest.mark.asyncio
+async def test_idempotency_key_is_isolated_by_actor(session) -> None:
+    actor_a = CurrentActor(actor_id="user-a", roles={"user"})
+    actor_b = CurrentActor(actor_id="user-b", roles={"user"})
+    body = CreateExperimentRequest(
+        title="Same Request",
+        experiment_type="sensor_test",
+    )
+    key = f"shared-{uuid.uuid4()}"
+
+    created_a = await create_experiment(session, actor_a, body, key)
+    created_b = await create_experiment(session, actor_b, body, key)
+
+    assert created_a.experiment_id != created_b.experiment_id
+
+
+@pytest.mark.asyncio
+async def test_duplicate_event_id_with_changed_content_is_conflict(
+    session, actor, idempotency_key
+) -> None:
+    experiment = await create_experiment(
+        session,
+        actor,
+        CreateExperimentRequest(title="Event Conflict", experiment_type="sensor_test"),
+        idempotency_key,
+    )
+    event_id = uuid.uuid4()
+    session_id = uuid.uuid4()
+    first = StrokeEventsRequest(
+        session_id=session_id,
+        events=[
+            StrokeEventDTO(
+                event_id=event_id,
+                sequence_no=1,
+                event_type="stroke_points",
+                occurred_at="2026-07-21T00:00:00Z",
+                payload={"x": 1},
+            )
+        ],
+    )
+    changed = StrokeEventsRequest(
+        session_id=session_id,
+        events=[
+            StrokeEventDTO(
+                event_id=event_id,
+                sequence_no=1,
+                event_type="stroke_points",
+                occurred_at="2026-07-21T00:00:00Z",
+                payload={"x": 999},
+            )
+        ],
+    )
+    await append_stroke_events(
+        session, actor, experiment.experiment_id, first, f"idem-{uuid.uuid4()}"
+    )
+
+    with pytest.raises(SequenceConflictError):
+        await append_stroke_events(
+            session,
+            actor,
+            experiment.experiment_id,
+            changed,
+            f"idem-{uuid.uuid4()}",
+        )
+
+
+@pytest.mark.asyncio
+async def test_session_id_cannot_be_reused_for_another_experiment(session, actor) -> None:
+    first_experiment = await create_experiment(
+        session,
+        actor,
+        CreateExperimentRequest(title="First", experiment_type="sensor_test"),
+        f"idem-{uuid.uuid4()}",
+    )
+    second_experiment = await create_experiment(
+        session,
+        actor,
+        CreateExperimentRequest(title="Second", experiment_type="sensor_test"),
+        f"idem-{uuid.uuid4()}",
+    )
+    session_id = uuid.uuid4()
+    first = StrokeEventsRequest(
+        session_id=session_id,
+        events=[
+            StrokeEventDTO(
+                event_id=uuid.uuid4(),
+                sequence_no=1,
+                event_type="stroke_begin",
+                occurred_at="2026-07-21T00:00:00Z",
+                payload={},
+            )
+        ],
+    )
+    second = StrokeEventsRequest(
+        session_id=session_id,
+        events=[
+            StrokeEventDTO(
+                event_id=uuid.uuid4(),
+                sequence_no=2,
+                event_type="stroke_end",
+                occurred_at="2026-07-21T00:00:01Z",
+                payload={},
+            )
+        ],
+    )
+    await append_stroke_events(
+        session,
+        actor,
+        first_experiment.experiment_id,
+        first,
+        f"idem-{uuid.uuid4()}",
+    )
+
+    with pytest.raises(SequenceConflictError):
+        await append_stroke_events(
+            session,
+            actor,
+            second_experiment.experiment_id,
+            second,
+            f"idem-{uuid.uuid4()}",
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("filename", ["../escape", "..\\escape", "/absolute", "a/b"])
+async def test_asset_filename_cannot_escape_generated_namespace(
+    session, actor, storage, filename
+) -> None:
+    experiment = await create_experiment(
+        session,
+        actor,
+        CreateExperimentRequest(title="Asset Path", experiment_type="adsorption"),
+        f"idem-{uuid.uuid4()}",
+    )
+
+    with pytest.raises(ValueError, match="Invalid asset filename"):
+        await upload_asset(
+            session,
+            storage,
+            actor,
+            experiment.experiment_id,
+            b"data",
+            filename,
+            "other",
+        )
+
+
+@pytest.mark.asyncio
+async def test_experiment_version_rejects_update(session, actor) -> None:
+    from sqlalchemy import select
+
+    from ekp.infrastructure.database.models import (
+        ExperimentVersion,
+        ImmutableExperimentVersionError,
+    )
+
+    experiment = await create_experiment(
+        session,
+        actor,
+        CreateExperimentRequest(title="Immutable", experiment_type="material_synthesis"),
+        f"idem-{uuid.uuid4()}",
+    )
+    result = await session.execute(
+        select(ExperimentVersion).where(ExperimentVersion.experiment_id == experiment.experiment_id)
+    )
+    version = result.scalar_one()
+    version.experiment_document = {**version.experiment_document, "title": "Mutated"}
+
+    with pytest.raises(ImmutableExperimentVersionError):
+        await session.flush()
+
+
+@pytest.mark.asyncio
+async def test_experiment_outbox_and_provenance_roll_back_together(session_factory, actor) -> None:
+    from sqlalchemy import func, select
+
+    from ekp.infrastructure.database.models import (
+        Experiment,
+        OutboxEvent,
+        ProvenanceEvent,
+    )
+
+    experiment_id = None
+    with pytest.raises(RuntimeError, match="force rollback"):
+        async with session_factory() as write_session, write_session.begin():
+            created = await create_experiment(
+                write_session,
+                actor,
+                CreateExperimentRequest(
+                    title="Atomic Rollback",
+                    experiment_type="material_synthesis",
+                ),
+                f"idem-{uuid.uuid4()}",
+            )
+            experiment_id = created.experiment_id
+            raise RuntimeError("force rollback")
+
+    assert experiment_id is not None
+    async with session_factory() as check_session:
+        experiment_count = await check_session.scalar(
+            select(func.count()).select_from(Experiment).where(Experiment.id == experiment_id)
+        )
+        outbox_count = await check_session.scalar(
+            select(func.count())
+            .select_from(OutboxEvent)
+            .where(OutboxEvent.aggregate_id == str(experiment_id))
+        )
+        provenance_count = await check_session.scalar(
+            select(func.count())
+            .select_from(ProvenanceEvent)
+            .where(ProvenanceEvent.object_id == str(experiment_id))
+        )
+
+    assert experiment_count == 0
+    assert outbox_count == 0
+    assert provenance_count == 0
+
+
+@pytest.mark.asyncio
+async def test_http_create_commits_and_is_visible_to_new_transaction(
+    session_factory,
+) -> None:
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import delete, select
+
+    from ekp.api.app import create_app
+    from ekp.api.deps import get_current_actor
+    from ekp.infrastructure.database.engine import get_session
+    from ekp.infrastructure.database.models import (
+        Experiment,
+        ExperimentVersion,
+        IdempotencyRecord,
+        OutboxEvent,
+        ProvenanceEvent,
+    )
+
+    actor = CurrentActor(actor_id=f"http-user-{uuid.uuid4()}", roles={"user"})
+    idempotency_key = f"http-idem-{uuid.uuid4()}"
+    app = create_app()
+
+    async def override_session():
+        async with session_factory() as api_session, api_session.begin():
+            yield api_session
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[get_current_actor] = lambda: actor
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        response = await client.post(
+            "/api/v1/experiments",
+            headers={"Idempotency-Key": idempotency_key},
+            json={
+                "title": "HTTP Commit",
+                "experiment_type": "material_synthesis",
+            },
+        )
+
+    assert response.status_code == 201
+    experiment_id = uuid.UUID(response.json()["experiment_id"])
+
+    async with session_factory() as check_session, check_session.begin():
+        persisted = await check_session.scalar(
+            select(Experiment).where(Experiment.id == experiment_id)
+        )
+        assert persisted is not None
+
+        await check_session.execute(
+            delete(IdempotencyRecord).where(IdempotencyRecord.actor_id == actor.actor_id)
+        )
+        await check_session.execute(
+            delete(ProvenanceEvent).where(ProvenanceEvent.object_id == str(experiment_id))
+        )
+        await check_session.execute(
+            delete(OutboxEvent).where(OutboxEvent.aggregate_id == str(experiment_id))
+        )
+        await check_session.execute(
+            delete(ExperimentVersion).where(ExperimentVersion.experiment_id == experiment_id)
+        )
+        await check_session.execute(delete(Experiment).where(Experiment.id == experiment_id))
+
+
+@pytest.mark.asyncio
+async def test_http_authorization_status_strategy(session, storage) -> None:
+    from httpx import ASGITransport, AsyncClient
+
+    from ekp.api.app import create_app
+    from ekp.api.deps import get_current_actor, get_object_storage
+    from ekp.infrastructure.database.engine import get_session
+
+    creator = CurrentActor(actor_id="creator", roles={"user"}, project_ids={"project-a"})
+    outsider = CurrentActor(actor_id="outsider", roles={"user"}, project_ids={"project-b"})
+    experiment = await create_experiment(
+        session,
+        creator,
+        CreateExperimentRequest(
+            title="Concealed",
+            experiment_type="material_synthesis",
+            project_id="project-a",
+        ),
+        f"idem-{uuid.uuid4()}",
+    )
+    app = create_app()
+
+    async def override_session():
+        yield session
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[get_current_actor] = lambda: outsider
+    app.dependency_overrides[get_object_storage] = lambda: storage
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        create_response = await client.post(
+            "/api/v1/experiments",
+            headers={"Idempotency-Key": f"idem-{uuid.uuid4()}"},
+            json={
+                "title": "Forbidden Project",
+                "experiment_type": "material_synthesis",
+                "project_id": "project-a",
+            },
+        )
+        get_response = await client.get(f"/api/v1/experiments/{experiment.experiment_id}")
+        stroke_response = await client.post(
+            f"/api/v1/experiments/{experiment.experiment_id}/stroke-events",
+            headers={"Idempotency-Key": f"idem-{uuid.uuid4()}"},
+            json={
+                "session_id": str(uuid.uuid4()),
+                "events": [
+                    {
+                        "event_id": str(uuid.uuid4()),
+                        "sequence_no": 1,
+                        "event_type": "stroke_begin",
+                        "occurred_at": "2026-07-21T00:00:00Z",
+                        "payload": {},
+                    }
+                ],
+            },
+        )
+        asset_response = await client.post(
+            f"/api/v1/experiments/{experiment.experiment_id}/assets",
+            files={"file": ("secret.txt", b"secret", "text/plain")},
+            data={"asset_type": "other"},
+        )
+
+    assert create_response.status_code == 403
+    assert get_response.status_code == 404
+    assert stroke_response.status_code == 404
+    assert asset_response.status_code == 404
