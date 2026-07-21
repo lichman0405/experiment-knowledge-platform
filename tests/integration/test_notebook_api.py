@@ -110,7 +110,7 @@ async def test_idempotency_conflict_different_body(session, actor, trace_id):
     await create_experiment(session, actor, body1, key, trace_id)
 
     with pytest.raises(IdempotencyConflictError):
-        await create_experiment(session, actor, body2, key)
+        await create_experiment(session, actor, body2, key, trace_id)
 
 
 # ============================================================================
@@ -319,7 +319,7 @@ async def test_events_for_nonexistent_experiment_rejected(session, actor, trace_
 
 
 @pytest.mark.asyncio
-async def test_asset_sha256_correct(session, actor, storage, idempotency_key):
+async def test_asset_sha256_correct(session, actor, storage, idempotency_key, trace_id):
     """Uploaded asset SHA-256 must match the stored object."""
     body = CreateExperimentRequest(
         title="Asset SHA Test",
@@ -359,7 +359,7 @@ async def test_asset_sha256_correct(session, actor, storage, idempotency_key):
 
 @pytest.mark.asyncio
 async def test_same_filename_creates_distinct_namespaced_assets(
-    session, actor, storage, idempotency_key
+    session, actor, storage, idempotency_key, trace_id
 ):
     """Server-generated asset IDs prevent a repeated filename from overwriting."""
     body = CreateExperimentRequest(
@@ -562,6 +562,7 @@ async def test_nonmember_cannot_read_append_or_upload_cross_project(session, sto
             created.experiment_id,
             events,
             f"idem-{uuid.uuid4()}",
+            f"trace-{uuid.uuid4().hex[:8]}",
         )
     with pytest.raises(ExperimentNotFoundError):
         await upload_asset(
@@ -572,6 +573,8 @@ async def test_nonmember_cannot_read_append_or_upload_cross_project(session, sto
             b"secret",
             "secret.txt",
             "other",
+            idempotency_key=f"idem-{uuid.uuid4()}",
+            trace_id=f"trace-{uuid.uuid4().hex[:8]}",
         )
 
 
@@ -603,21 +606,26 @@ async def test_idempotency_key_is_isolated_by_actor(session) -> None:
     )
     key = f"shared-{uuid.uuid4()}"
 
-    created_a = await create_experiment(session, actor_a, body, key, trace_id)
-    created_b = await create_experiment(session, actor_b, body, key, trace_id)
+    created_a = await create_experiment(
+        session, actor_a, body, key, f"trace-{uuid.uuid4().hex[:8]}"
+    )
+    created_b = await create_experiment(
+        session, actor_b, body, key, f"trace-{uuid.uuid4().hex[:8]}"
+    )
 
     assert created_a.experiment_id != created_b.experiment_id
 
 
 @pytest.mark.asyncio
 async def test_duplicate_event_id_with_changed_content_is_conflict(
-    session, actor, idempotency_key
+    session, actor, idempotency_key, trace_id
 ) -> None:
     experiment = await create_experiment(
         session,
         actor,
         CreateExperimentRequest(title="Event Conflict", experiment_type="sensor_test"),
         idempotency_key,
+        trace_id,
     )
     event_id = uuid.uuid4()
     session_id = uuid.uuid4()
@@ -667,12 +675,14 @@ async def test_session_id_cannot_be_reused_for_another_experiment(session, actor
         actor,
         CreateExperimentRequest(title="First", experiment_type="sensor_test"),
         f"idem-{uuid.uuid4()}",
+        f"trace-{uuid.uuid4().hex[:8]}",
     )
     second_experiment = await create_experiment(
         session,
         actor,
         CreateExperimentRequest(title="Second", experiment_type="sensor_test"),
         f"idem-{uuid.uuid4()}",
+        f"trace-{uuid.uuid4().hex[:8]}",
     )
     session_id = uuid.uuid4()
     first = StrokeEventsRequest(
@@ -705,7 +715,7 @@ async def test_session_id_cannot_be_reused_for_another_experiment(session, actor
         first_experiment.experiment_id,
         first,
         f"idem-{uuid.uuid4()}",
-        trace_id,
+        f"trace-{uuid.uuid4().hex[:8]}",
     )
 
     with pytest.raises(SequenceConflictError):
@@ -715,7 +725,7 @@ async def test_session_id_cannot_be_reused_for_another_experiment(session, actor
             second_experiment.experiment_id,
             second,
             f"idem-{uuid.uuid4()}",
-            trace_id,
+            f"trace-{uuid.uuid4().hex[:8]}",
         )
 
 
@@ -729,6 +739,7 @@ async def test_asset_filename_cannot_escape_generated_namespace(
         actor,
         CreateExperimentRequest(title="Asset Path", experiment_type="adsorption"),
         f"idem-{uuid.uuid4()}",
+        f"trace-{uuid.uuid4().hex[:8]}",
     )
 
     with pytest.raises(ValueError, match="Invalid asset filename"):
@@ -740,6 +751,8 @@ async def test_asset_filename_cannot_escape_generated_namespace(
             b"data",
             filename,
             "other",
+            idempotency_key=f"idem-{uuid.uuid4()}",
+            trace_id=f"trace-{uuid.uuid4().hex[:8]}",
         )
 
 
@@ -757,6 +770,7 @@ async def test_experiment_version_rejects_update(session, actor) -> None:
         actor,
         CreateExperimentRequest(title="Immutable", experiment_type="material_synthesis"),
         f"idem-{uuid.uuid4()}",
+        f"trace-{uuid.uuid4().hex[:8]}",
     )
     result = await session.execute(
         select(ExperimentVersion).where(ExperimentVersion.experiment_id == experiment.experiment_id)
@@ -789,6 +803,7 @@ async def test_experiment_outbox_and_provenance_roll_back_together(session_facto
                     experiment_type="material_synthesis",
                 ),
                 f"idem-{uuid.uuid4()}",
+                f"trace-{uuid.uuid4().hex[:8]}",
             )
             experiment_id = created.experiment_id
             raise RuntimeError("force rollback")
@@ -899,6 +914,7 @@ async def test_http_authorization_status_strategy(session, storage) -> None:
             project_id="project-a",
         ),
         f"idem-{uuid.uuid4()}",
+        f"trace-{uuid.uuid4().hex[:8]}",
     )
     app = create_app()
 

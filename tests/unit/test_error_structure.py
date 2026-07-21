@@ -189,9 +189,10 @@ def test_http_409_error_has_unified_format() -> None:
     first_hash = hashlib.sha256(json.dumps(first_body, sort_keys=True).encode()).hexdigest()
     existing_record.request_hash = first_hash
 
-    # INSERT result — rowcount=0 means conflict
+    # INSERT … ON CONFLICT DO NOTHING RETURNING result
+    # .first() returns None → no row inserted → slot was already taken (conflict)
     insert_result = Mock()
-    insert_result.rowcount = 0
+    insert_result.first = Mock(return_value=None)
 
     # SELECT result — returns the existing record with different hash
     conflict_select = Mock()

@@ -88,10 +88,11 @@ async def _reserve_idempotency(
         .on_conflict_do_nothing(
             index_elements=["actor_id", "operation", "idempotency_key"],
         )
+        .returning(IdempotencyRecord.actor_id)
     )
 
     result = await session.execute(stmt)
-    if result.rowcount > 0:
+    if result.first() is not None:
         return None  # Slot reserved — caller must proceed
 
     # Slot was already taken — fetch and validate the existing record.

@@ -17,7 +17,13 @@ class _DeleteFailingStorage(InMemoryObjectStorage):
 
 
 class _ExecuteResult:
-    rowcount: int = 1
+    """Simulates a result from INSERT ... ON CONFLICT DO NOTHING RETURNING.
+
+    .first() returns a truthy value → row was inserted → slot reserved.
+    """
+
+    def first(self) -> str:
+        return "reserved"
 
 
 class _FailingSession:
