@@ -45,7 +45,7 @@ PR 分支：`codex/phase-1a-baseline-freeze`（PR #1，相对 cc8c68c）
 - 首轮 HEAD：`599edba feat: establish Phase 1A notebook backend baseline and add PG17 CI`
 - 基线提交：`cc8c68c docs: freeze v0.2 technical architecture`
 - 67 个新增工程文件已纳入首轮基线提交
-- PR 相对 cc8c68c 共变更 79 个文件（首轮 + review gap fix）
+- PR 相对 cc8c68c 共变更 83 个文件（首轮 + review gap fix 系列）
 - 工作树干净；`.gitignore` 已补充 `data/storage/`
 
 ## 4. 授权验证
@@ -194,7 +194,7 @@ pre-commit run --all-files                    PASS
 pytest tests/contract tests/unit -v           PASS（117 passed）
 ```
 
-### Review gap fix 轮新增测试（+20）
+### Review gap fix 轮新增测试（+23）
 
 | 测试文件 | 新增项数 | 覆盖 |
 |----------|----------|------|
@@ -202,6 +202,8 @@ pytest tests/contract tests/unit -v           PASS（117 passed）
 | `tests/contract/test_openapi.py` | +3 | 资产 Idempotency-Key、全写操作契约、ErrorResponse schema |
 | `tests/unit/test_error_structure.py` | +10（新文件） | trace_id 不可推断、统一错误格式（401/404/409/422）、X-Trace-Id 一致性 |
 | `tests/integration/test_notebook_api.py` | +5（HTTP 集成） | 资产幂等重放、同 key 不同文件 → 409、不同 actor 复用 key、provenance trace_id 非空与 X-Trace-Id 一致、stroke/asset object_version = current_version |
+
+Contract+unit 从 99 增至 117（+18）；integration 从 30 增至 35（+5）；合计 +23。
 
 ### 集成测试
 
@@ -239,7 +241,7 @@ pytest tests/contract tests/unit -v           PASS（117 passed）
 
 **配置与文档（12 个新增 + 4 个修改）**：`.github/workflows/ci.yml`、`.gitignore`、`.pre-commit-config.yaml`、`.python-version`、`docker-compose.yml`、`pyproject.toml`、`pyrightconfig.json`、`schemas/*.schema.json`（5 个）、`examples/*.json`（4 个）、`docs/{04-api,06-quality,handoff}/*`（多个）、`HUMAN_DECISIONS.md`、`CHANGELOG.md`、`START_HERE.md`
 
-### Review gap fix 轮（本 commit）：修改文件
+### Review gap fix 系列：修改文件
 
 | 文件 | 操作 | 说明 |
 |------|------|------|

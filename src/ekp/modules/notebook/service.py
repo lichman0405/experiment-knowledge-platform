@@ -7,6 +7,7 @@ import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ekp.api.deps import CurrentActor
@@ -45,39 +46,79 @@ logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# Idempotency helper
+# Idempotency helpers — atomic reservation via INSERT … ON CONFLICT DO NOTHING
 # ---------------------------------------------------------------------------
 
 
-async def _save_idempotency(
-    session: AsyncSession,
-    actor_id: str,
-    idempotency_key: str,
-    operation: str,
-    body: dict,
-    status: int,
-    response_body: dict | None,
-) -> None:
-    record = IdempotencyRecord(
-        actor_id=actor_id,
-        idempotency_key=idempotency_key,
-        operation=operation,
-        request_hash=_hash_request(body),
-        response_status=status,
-        response_body=response_body,
-        created_at=_utcnow(),
-    )
-    session.add(record)
-
-
-async def _check_and_save_idempotency(
+async def _reserve_idempotency(
     session: AsyncSession,
     actor_id: str,
     idempotency_key: str,
     operation: str,
     body: dict,
 ) -> IdempotencyRecord | None:
-    """Combined check+save; returns existing record or None (proceed)."""
+    """Atomically reserve an idempotency slot.
+
+    Uses PostgreSQL ``INSERT … ON CONFLICT DO NOTHING`` so that two concurrent
+    transactions with the same composite key never both pass the check.
+    The calling service must call :func:`_update_idempotency` after the
+    business write succeeds to fill in the real response.
+
+    Returns:
+        ``None`` — this call acquired the slot; proceed with the operation.
+        ``IdempotencyRecord`` — slot was already taken; replay or conflict.
+
+    Raises:
+        IdempotencyConflictError: same key, different request body hash.
+    """
+    request_hash = _hash_request(body)
+    now = _utcnow()
+
+    stmt = (
+        pg_insert(IdempotencyRecord)
+        .values(
+            actor_id=actor_id,
+            idempotency_key=idempotency_key,
+            operation=operation,
+            request_hash=request_hash,
+            response_status=0,
+            response_body=None,
+            created_at=now,
+        )
+        .on_conflict_do_nothing(
+            index_elements=["actor_id", "operation", "idempotency_key"],
+        )
+    )
+
+    result = await session.execute(stmt)
+    if result.rowcount > 0:
+        return None  # Slot reserved — caller must proceed
+
+    # Slot was already taken — fetch and validate the existing record.
+    fetch_result = await session.execute(
+        select(IdempotencyRecord).where(
+            IdempotencyRecord.actor_id == actor_id,
+            IdempotencyRecord.operation == operation,
+            IdempotencyRecord.idempotency_key == idempotency_key,
+        )
+    )
+    existing = fetch_result.scalar_one()
+
+    if existing.request_hash != request_hash:
+        raise IdempotencyConflictError(idempotency_key, existing.request_hash, request_hash)
+
+    return existing
+
+
+async def _update_idempotency(
+    session: AsyncSession,
+    actor_id: str,
+    idempotency_key: str,
+    operation: str,
+    response_status: int,
+    response_body: dict | None,
+) -> None:
+    """Fill the previously-reserved idempotency slot with the real response."""
     result = await session.execute(
         select(IdempotencyRecord).where(
             IdempotencyRecord.actor_id == actor_id,
@@ -85,13 +126,9 @@ async def _check_and_save_idempotency(
             IdempotencyRecord.idempotency_key == idempotency_key,
         )
     )
-    existing = result.scalar_one_or_none()
-    if existing is not None:
-        new_hash = _hash_request(body)
-        if existing.request_hash != new_hash:
-            raise IdempotencyConflictError(idempotency_key, existing.request_hash, new_hash)
-        return existing
-    return None
+    record = result.scalar_one()
+    record.response_status = response_status
+    record.response_body = response_body
 
 
 # ---------------------------------------------------------------------------
@@ -216,7 +253,7 @@ async def create_experiment(
     actor: CurrentActor,
     body: CreateExperimentRequest,
     idempotency_key: str,
-    trace_id: str | None = None,
+    trace_id: str,
 ) -> ExperimentResponse:
     """Create an experiment with version 1, provenance, and outbox in one transaction."""
     request_dict = body.model_dump()
@@ -224,8 +261,8 @@ async def create_experiment(
     if not actor.can_access_project(body.project_id):
         raise ForbiddenError(f"Actor {actor.actor_id} cannot create in this project")
 
-    # Check idempotency
-    existing = await _check_and_save_idempotency(
+    # Atomic idempotency reservation
+    existing = await _reserve_idempotency(
         session,
         actor.actor_id,
         idempotency_key,
@@ -304,7 +341,6 @@ async def create_experiment(
 
     await session.flush()
 
-    # Save idempotency record
     response_data = {
         "experiment_id": str(exp_id),
         "version": 1,
@@ -317,12 +353,13 @@ async def create_experiment(
         "document": document,
         "assets": [],
     }
-    await _save_idempotency(
+
+    # Update idempotency record with real response
+    await _update_idempotency(
         session,
         actor.actor_id,
         idempotency_key,
         "create_experiment",
-        request_dict,
         201,
         response_data,
     )
@@ -386,7 +423,7 @@ async def append_stroke_events(
     experiment_id: uuid.UUID,
     body: StrokeEventsRequest,
     idempotency_key: str,
-    trace_id: str | None = None,
+    trace_id: str,
 ) -> StrokeEventsResponse:
     """Append stroke events, mapping REST DTOs to canonical domain events."""
     request_dict = {
@@ -396,8 +433,8 @@ async def append_stroke_events(
 
     await _get_authorized_experiment(session, experiment_id, actor)
 
-    # Check idempotency
-    existing = await _check_and_save_idempotency(
+    # Atomic idempotency reservation
+    existing = await _reserve_idempotency(
         session,
         actor.actor_id,
         idempotency_key,
@@ -510,12 +547,11 @@ async def append_stroke_events(
     )
     response_dict = response.model_dump(mode="json")
 
-    await _save_idempotency(
+    await _update_idempotency(
         session,
         actor.actor_id,
         idempotency_key,
         "append_stroke_events",
-        request_dict,
         202,
         response_dict,
     )
@@ -532,18 +568,16 @@ async def upload_asset(
     filename: str,
     asset_type: str,
     mime_type: str | None = None,
-    idempotency_key: str | None = None,
-    trace_id: str | None = None,
+    idempotency_key: str = "",
+    trace_id: str = "",
 ) -> AssetUploadResponse:
     """Upload an asset with SHA-256 verification. No overwrites.
 
-    When ``idempotency_key`` is provided, the upload is idempotent:
+    Idempotency (always active — caller must supply a non-empty key):
     - same actor+key+fingerprint → cached AssetUploadResponse, no new writes
     - same actor+key+different fingerprint → IdempotencyConflictError (409)
     - different actors may reuse the same key
     """
-    await _get_authorized_experiment(session, experiment_id, actor)
-
     sha256_hash = hashlib.sha256(file_data).hexdigest()
     safe_filename = _safe_asset_filename(filename)
 
@@ -556,17 +590,18 @@ async def upload_asset(
         "mime_type": mime_type,
     }
 
-    # Check idempotency when a key is provided
-    if idempotency_key:
-        existing = await _check_and_save_idempotency(
-            session,
-            actor.actor_id,
-            idempotency_key,
-            "upload_asset",
-            fingerprint,
-        )
-        if existing is not None and existing.response_body:
-            return AssetUploadResponse(**existing.response_body)
+    # Atomic idempotency reservation — must happen BEFORE authorization or storage writes
+    existing = await _reserve_idempotency(
+        session,
+        actor.actor_id,
+        idempotency_key,
+        "upload_asset",
+        fingerprint,
+    )
+    if existing is not None and existing.response_body:
+        return AssetUploadResponse(**existing.response_body)
+
+    await _get_authorized_experiment(session, experiment_id, actor)
 
     asset_id = uuid.uuid4()
     object_key = f"experiments/{experiment_id}/assets/{asset_id}/{safe_filename}"
@@ -656,17 +691,15 @@ async def upload_asset(
         created_at=now,
     )
 
-    # Persist idempotency record and response
-    if idempotency_key:
-        response_dict = response.model_dump(mode="json")
-        await _save_idempotency(
-            session,
-            actor.actor_id,
-            idempotency_key,
-            "upload_asset",
-            fingerprint,
-            201,
-            response_dict,
-        )
+    # Update idempotency record with real response
+    response_dict = response.model_dump(mode="json")
+    await _update_idempotency(
+        session,
+        actor.actor_id,
+        idempotency_key,
+        "upload_asset",
+        201,
+        response_dict,
+    )
 
     return response

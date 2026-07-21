@@ -40,19 +40,24 @@ def idempotency_key() -> str:
     return f"idem-{uuid.uuid4().hex[:12]}"
 
 
+@pytest.fixture
+def trace_id() -> str:
+    return f"trace-{uuid.uuid4().hex[:12]}"
+
+
 # ============================================================================
 # 1. Create experiment
 # ============================================================================
 
 
 @pytest.mark.asyncio
-async def test_create_experiment(session, actor, idempotency_key):
+async def test_create_experiment(session, actor, idempotency_key, trace_id):
     """Create experiment → returns 201 with experiment data."""
     body = CreateExperimentRequest(
         title="Test Synthesis",
         experiment_type="material_synthesis",
     )
-    result = await create_experiment(session, actor, body, idempotency_key)
+    result = await create_experiment(session, actor, body, idempotency_key, trace_id)
 
     assert result.experiment_id is not None
     assert result.title == "Test Synthesis"
@@ -68,7 +73,7 @@ async def test_create_experiment(session, actor, idempotency_key):
 
 
 @pytest.mark.asyncio
-async def test_create_experiment_idempotent(session, actor):
+async def test_create_experiment_idempotent(session, actor, trace_id):
     """Same idempotency key + same body → same result, no duplicates."""
     body = CreateExperimentRequest(
         title="Idempotent Test",
@@ -76,8 +81,8 @@ async def test_create_experiment_idempotent(session, actor):
     )
     key = "idem-fixed-001"
 
-    r1 = await create_experiment(session, actor, body, key)
-    r2 = await create_experiment(session, actor, body, key)
+    r1 = await create_experiment(session, actor, body, key, trace_id)
+    r2 = await create_experiment(session, actor, body, key, trace_id)
 
     assert r1.experiment_id == r2.experiment_id
     assert r1.version == r2.version
@@ -90,7 +95,7 @@ async def test_create_experiment_idempotent(session, actor):
 
 
 @pytest.mark.asyncio
-async def test_idempotency_conflict_different_body(session, actor):
+async def test_idempotency_conflict_different_body(session, actor, trace_id):
     """Same key, different body → 409 conflict."""
     body1 = CreateExperimentRequest(
         title="Test A",
@@ -102,7 +107,7 @@ async def test_idempotency_conflict_different_body(session, actor):
     )
     key = "idem-conflict-001"
 
-    await create_experiment(session, actor, body1, key)
+    await create_experiment(session, actor, body1, key, trace_id)
 
     with pytest.raises(IdempotencyConflictError):
         await create_experiment(session, actor, body2, key)
@@ -114,13 +119,13 @@ async def test_idempotency_conflict_different_body(session, actor):
 
 
 @pytest.mark.asyncio
-async def test_version_1_auto_generated(session, actor, idempotency_key):
+async def test_version_1_auto_generated(session, actor, idempotency_key, trace_id):
     """First version is always 1."""
     body = CreateExperimentRequest(
         title="Version Test",
         experiment_type="sensor_test",
     )
-    result = await create_experiment(session, actor, body, idempotency_key)
+    result = await create_experiment(session, actor, body, idempotency_key, trace_id)
     assert result.version == 1
     assert result.document["version"] == 1
 
@@ -131,13 +136,13 @@ async def test_version_1_auto_generated(session, actor, idempotency_key):
 
 
 @pytest.mark.asyncio
-async def test_old_version_immutable(session, actor, idempotency_key):
+async def test_old_version_immutable(session, actor, idempotency_key, trace_id):
     """Once a version is created, its document is immutable at the DB level."""
     body = CreateExperimentRequest(
         title="Immutable Test",
         experiment_type="material_synthesis",
     )
-    result = await create_experiment(session, actor, body, idempotency_key)
+    result = await create_experiment(session, actor, body, idempotency_key, trace_id)
 
     # Retrieve version — the document should have the original title
     detail = await get_experiment(session, result.experiment_id, actor)
@@ -166,13 +171,13 @@ async def test_old_version_immutable(session, actor, idempotency_key):
 
 
 @pytest.mark.asyncio
-async def test_get_experiment(session, actor, idempotency_key):
+async def test_get_experiment(session, actor, idempotency_key, trace_id):
     """GET returns experiment metadata + current document + asset summary."""
     body = CreateExperimentRequest(
         title="Get Test",
         experiment_type="adsorption",
     )
-    created = await create_experiment(session, actor, body, idempotency_key)
+    created = await create_experiment(session, actor, body, idempotency_key, trace_id)
 
     fetched = await get_experiment(session, created.experiment_id, actor)
     assert fetched.experiment_id == created.experiment_id
@@ -188,14 +193,14 @@ async def test_get_experiment(session, actor, idempotency_key):
 
 
 @pytest.mark.asyncio
-async def test_duplicate_stroke_event_idempotent(session, actor, idempotency_key):
+async def test_duplicate_stroke_event_idempotent(session, actor, idempotency_key, trace_id):
     """Repeated event_id → idempotent, not written twice."""
     # Create experiment first
     body = CreateExperimentRequest(
         title="Stroke Test",
         experiment_type="material_synthesis",
     )
-    exp = await create_experiment(session, actor, body, idempotency_key)
+    exp = await create_experiment(session, actor, body, idempotency_key, trace_id)
 
     event_id = uuid.uuid4()
     session_id = uuid.uuid4()
@@ -213,12 +218,12 @@ async def test_duplicate_stroke_event_idempotent(session, actor, idempotency_key
     )
 
     key1 = f"idem-stroke-{uuid.uuid4().hex[:8]}"
-    r1 = await append_stroke_events(session, actor, exp.experiment_id, events_body, key1)
+    r1 = await append_stroke_events(session, actor, exp.experiment_id, events_body, key1, trace_id)
     assert r1.accepted == 1
 
     # Same events, different idempotency key — event_id already exists → duplicate
     key2 = f"idem-stroke-{uuid.uuid4().hex[:8]}"
-    r2 = await append_stroke_events(session, actor, exp.experiment_id, events_body, key2)
+    r2 = await append_stroke_events(session, actor, exp.experiment_id, events_body, key2, trace_id)
     assert r2.duplicate == 1
     assert r2.accepted == 0
 
@@ -229,13 +234,13 @@ async def test_duplicate_stroke_event_idempotent(session, actor, idempotency_key
 
 
 @pytest.mark.asyncio
-async def test_sequence_conflict_rejected(session, actor, idempotency_key):
+async def test_sequence_conflict_rejected(session, actor, idempotency_key, trace_id):
     """Same session_id + sequence_no with different event_id → conflict."""
     body = CreateExperimentRequest(
         title="Sequence Test",
         experiment_type="sensor_test",
     )
-    exp = await create_experiment(session, actor, body, idempotency_key)
+    exp = await create_experiment(session, actor, body, idempotency_key, trace_id)
 
     session_id = uuid.uuid4()
     event1 = StrokeEventsRequest(
@@ -251,7 +256,7 @@ async def test_sequence_conflict_rejected(session, actor, idempotency_key):
         ],
     )
     r1 = await append_stroke_events(
-        session, actor, exp.experiment_id, event1, f"idem-seq-{uuid.uuid4().hex[:8]}"
+        session, actor, exp.experiment_id, event1, f"idem-seq-{uuid.uuid4().hex[:8]}", trace_id
     )
     assert r1.accepted == 1
 
@@ -275,6 +280,7 @@ async def test_sequence_conflict_rejected(session, actor, idempotency_key):
             exp.experiment_id,
             event2,
             f"idem-seq-{uuid.uuid4().hex[:8]}",
+            trace_id,
         )
 
 
@@ -284,7 +290,7 @@ async def test_sequence_conflict_rejected(session, actor, idempotency_key):
 
 
 @pytest.mark.asyncio
-async def test_events_for_nonexistent_experiment_rejected(session, actor):
+async def test_events_for_nonexistent_experiment_rejected(session, actor, trace_id):
     """Stroke events for a nonexistent experiment → 404."""
     from ekp.modules.notebook.service import ExperimentNotFoundError
 
@@ -303,7 +309,7 @@ async def test_events_for_nonexistent_experiment_rejected(session, actor):
     )
     with pytest.raises(ExperimentNotFoundError):
         await append_stroke_events(
-            session, actor, fake_id, event, f"idem-nonexist-{uuid.uuid4().hex[:8]}"
+            session, actor, fake_id, event, f"idem-nonexist-{uuid.uuid4().hex[:8]}", trace_id
         )
 
 
@@ -319,7 +325,7 @@ async def test_asset_sha256_correct(session, actor, storage, idempotency_key):
         title="Asset SHA Test",
         experiment_type="material_synthesis",
     )
-    exp = await create_experiment(session, actor, body, idempotency_key)
+    exp = await create_experiment(session, actor, body, idempotency_key, trace_id)
 
     import hashlib
 
@@ -335,6 +341,8 @@ async def test_asset_sha256_correct(session, actor, storage, idempotency_key):
         "test.dat",
         "other",
         "application/octet-stream",
+        idempotency_key=f"idem-sha-{uuid.uuid4().hex[:8]}",
+        trace_id=f"trace-sha-{uuid.uuid4().hex[:8]}",
     )
 
     assert result.sha256 == expected_sha
@@ -358,7 +366,7 @@ async def test_same_filename_creates_distinct_namespaced_assets(
         title="Asset Overwrite Test",
         experiment_type="adsorption",
     )
-    exp = await create_experiment(session, actor, body, idempotency_key)
+    exp = await create_experiment(session, actor, body, idempotency_key, trace_id)
 
     first = await upload_asset(
         session,
@@ -368,6 +376,8 @@ async def test_same_filename_creates_distinct_namespaced_assets(
         b"first",
         "same.dat",
         "other",
+        idempotency_key=f"idem-ns-1-{uuid.uuid4().hex[:8]}",
+        trace_id=f"trace-ns-1-{uuid.uuid4().hex[:8]}",
     )
 
     second = await upload_asset(
@@ -378,6 +388,8 @@ async def test_same_filename_creates_distinct_namespaced_assets(
         b"second",
         "same.dat",
         "other",
+        idempotency_key=f"idem-ns-2-{uuid.uuid4().hex[:8]}",
+        trace_id=f"trace-ns-2-{uuid.uuid4().hex[:8]}",
     )
 
     expected_prefix = f"experiments/{exp.experiment_id}/assets/"
@@ -394,7 +406,7 @@ async def test_same_filename_creates_distinct_namespaced_assets(
 
 
 @pytest.mark.asyncio
-async def test_provenance_events_created(session, actor, idempotency_key):
+async def test_provenance_events_created(session, actor, idempotency_key, trace_id):
     """Creating an experiment and uploading an asset both generate provenance."""
     from sqlalchemy import select
 
@@ -404,7 +416,7 @@ async def test_provenance_events_created(session, actor, idempotency_key):
         title="Provenance Test",
         experiment_type="sensor_test",
     )
-    exp = await create_experiment(session, actor, body, idempotency_key)
+    exp = await create_experiment(session, actor, body, idempotency_key, trace_id)
 
     # Check provenance for experiment creation
     result = await session.execute(
@@ -424,7 +436,7 @@ async def test_provenance_events_created(session, actor, idempotency_key):
 
 
 @pytest.mark.asyncio
-async def test_outbox_events_created(session, actor, idempotency_key):
+async def test_outbox_events_created(session, actor, idempotency_key, trace_id):
     """Creating an experiment generates an outbox event in the same transaction."""
     from sqlalchemy import select
 
@@ -434,7 +446,7 @@ async def test_outbox_events_created(session, actor, idempotency_key):
         title="Outbox Test",
         experiment_type="material_synthesis",
     )
-    exp = await create_experiment(session, actor, body, idempotency_key)
+    exp = await create_experiment(session, actor, body, idempotency_key, trace_id)
 
     result = await session.execute(
         select(OutboxEvent).where(
@@ -493,7 +505,9 @@ async def test_project_id_creation_requires_membership(session) -> None:
     )
 
     with pytest.raises(ForbiddenError):
-        await create_experiment(session, actor, body, f"idem-{uuid.uuid4()}")
+        await create_experiment(
+            session, actor, body, f"idem-{uuid.uuid4()}", f"trace-{uuid.uuid4().hex[:8]}"
+        )
 
 
 @pytest.mark.asyncio
@@ -505,7 +519,9 @@ async def test_project_member_can_access_experiment_created_by_another_member(se
         experiment_type="material_synthesis",
         project_id="project-a",
     )
-    created = await create_experiment(session, creator, body, f"idem-{uuid.uuid4()}")
+    created = await create_experiment(
+        session, creator, body, f"idem-{uuid.uuid4()}", f"trace-{uuid.uuid4().hex[:8]}"
+    )
 
     fetched = await get_experiment(session, created.experiment_id, colleague)
 
@@ -521,7 +537,9 @@ async def test_nonmember_cannot_read_append_or_upload_cross_project(session, sto
         experiment_type="material_synthesis",
         project_id="project-a",
     )
-    created = await create_experiment(session, creator, body, f"idem-{uuid.uuid4()}")
+    created = await create_experiment(
+        session, creator, body, f"idem-{uuid.uuid4()}", f"trace-{uuid.uuid4().hex[:8]}"
+    )
     events = StrokeEventsRequest(
         session_id=uuid.uuid4(),
         events=[
@@ -566,7 +584,9 @@ async def test_admin_can_access_any_project_experiment(session) -> None:
         experiment_type="adsorption",
         project_id="project-a",
     )
-    created = await create_experiment(session, creator, body, f"idem-{uuid.uuid4()}")
+    created = await create_experiment(
+        session, creator, body, f"idem-{uuid.uuid4()}", f"trace-{uuid.uuid4().hex[:8]}"
+    )
 
     fetched = await get_experiment(session, created.experiment_id, admin)
 
@@ -583,8 +603,8 @@ async def test_idempotency_key_is_isolated_by_actor(session) -> None:
     )
     key = f"shared-{uuid.uuid4()}"
 
-    created_a = await create_experiment(session, actor_a, body, key)
-    created_b = await create_experiment(session, actor_b, body, key)
+    created_a = await create_experiment(session, actor_a, body, key, trace_id)
+    created_b = await create_experiment(session, actor_b, body, key, trace_id)
 
     assert created_a.experiment_id != created_b.experiment_id
 
@@ -626,7 +646,7 @@ async def test_duplicate_event_id_with_changed_content_is_conflict(
         ],
     )
     await append_stroke_events(
-        session, actor, experiment.experiment_id, first, f"idem-{uuid.uuid4()}"
+        session, actor, experiment.experiment_id, first, f"idem-{uuid.uuid4()}", trace_id
     )
 
     with pytest.raises(SequenceConflictError):
@@ -636,6 +656,7 @@ async def test_duplicate_event_id_with_changed_content_is_conflict(
             experiment.experiment_id,
             changed,
             f"idem-{uuid.uuid4()}",
+            trace_id,
         )
 
 
@@ -684,6 +705,7 @@ async def test_session_id_cannot_be_reused_for_another_experiment(session, actor
         first_experiment.experiment_id,
         first,
         f"idem-{uuid.uuid4()}",
+        trace_id,
     )
 
     with pytest.raises(SequenceConflictError):
@@ -693,6 +715,7 @@ async def test_session_id_cannot_be_reused_for_another_experiment(session, actor
             second_experiment.experiment_id,
             second,
             f"idem-{uuid.uuid4()}",
+            trace_id,
         )
 
 
@@ -1517,6 +1540,256 @@ async def test_stroke_asset_provenance_object_version_equals_current_version(
         )
         await check_session.execute(
             delete(ProvenanceEvent).where(ProvenanceEvent.object_id == asset_id)
+        )
+        await check_session.execute(
+            delete(StrokeEvent).where(StrokeEvent.experiment_id == _uuid.UUID(exp_id))
+        )
+        await check_session.execute(
+            delete(NotebookSession).where(NotebookSession.experiment_id == _uuid.UUID(exp_id))
+        )
+        await check_session.execute(
+            delete(ExperimentVersion).where(ExperimentVersion.experiment_id == _uuid.UUID(exp_id))
+        )
+        await check_session.execute(delete(Experiment).where(Experiment.id == _uuid.UUID(exp_id)))
+
+
+# ============================================================================
+# Phase 1A final fix — concurrent idempotency atomicity under PostgreSQL
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_concurrent_asset_upload_same_key_same_fingerprint_produces_one_record(
+    session_factory,
+) -> None:
+    """Two concurrent upload_asset calls with same actor+key+file produce
+    exactly one Asset, one IdempotencyRecord, one object, and zero errors."""
+    import asyncio as _asyncio
+    import uuid as _uuid
+
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import delete, func, select
+
+    from ekp.api.app import create_app
+    from ekp.api.deps import CurrentActor, get_current_actor, get_object_storage
+    from ekp.infrastructure.database.engine import get_session
+    from ekp.infrastructure.database.models import (
+        Asset,
+        Experiment,
+        ExperimentVersion,
+        IdempotencyRecord,
+        NotebookSession,
+        OutboxEvent,
+        ProvenanceEvent,
+        StrokeEvent,
+    )
+    from ekp.infrastructure.object_storage.memory import InMemoryObjectStorage
+
+    actor = CurrentActor(actor_id=f"concur-{_uuid.uuid4()}", roles={"user"})
+    idem_create = f"idem-cc-{_uuid.uuid4()}"
+    idem_asset = f"idem-ca-{_uuid.uuid4()}"
+    file_content = b"concurrent-upload-test"
+
+    mem_storage = InMemoryObjectStorage()
+    app = create_app()
+
+    async def override_session():
+        async with session_factory() as s, s.begin():
+            yield s
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[get_current_actor] = lambda: actor
+    app.dependency_overrides[get_object_storage] = lambda: mem_storage
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        create_resp = await client.post(
+            "/api/v1/experiments",
+            headers={"Idempotency-Key": idem_create},
+            json={"title": "Concurrency Test", "experiment_type": "material_synthesis"},
+        )
+        assert create_resp.status_code == 201
+        exp_id = create_resp.json()["experiment_id"]
+
+        async def _upload():
+            return await client.post(
+                f"/api/v1/experiments/{exp_id}/assets",
+                headers={"Idempotency-Key": idem_asset},
+                files={"file": ("concurrent.dat", file_content, "application/octet-stream")},
+                data={"asset_type": "other"},
+            )
+
+        resp1, resp2 = await _asyncio.gather(_upload(), _upload())
+
+    # Both must succeed (one is genuine, one is idempotent replay)
+    assert resp1.status_code == 201, f"resp1: {resp1.status_code} {resp1.text}"
+    assert resp2.status_code == 201, f"resp2: {resp2.status_code} {resp2.text}"
+
+    data1 = resp1.json()
+    data2 = resp2.json()
+    assert data1["asset_id"] == data2["asset_id"]
+    assert data1["object_key"] == data2["object_key"]
+    assert data1["sha256"] == data2["sha256"]
+
+    asset_uuid = _uuid.UUID(data1["asset_id"])
+    object_key = data1["object_key"]
+
+    # Verify exactly one Asset row
+    async with session_factory() as check_session, check_session.begin():
+        asset_count = await check_session.scalar(
+            select(func.count()).select_from(Asset).where(Asset.id == asset_uuid)
+        )
+        assert asset_count == 1, f"Expected 1 Asset row, got {asset_count}"
+
+        # Verify exactly one IdempotencyRecord
+        idem_count = await check_session.scalar(
+            select(func.count())
+            .select_from(IdempotencyRecord)
+            .where(
+                IdempotencyRecord.actor_id == actor.actor_id,
+                IdempotencyRecord.idempotency_key == idem_asset,
+            )
+        )
+        assert idem_count == 1, f"Expected 1 IdempotencyRecord, got {idem_count}"
+
+        # Verify exactly one asset ProvenanceEvent
+        prov_count = await check_session.scalar(
+            select(func.count())
+            .select_from(ProvenanceEvent)
+            .where(ProvenanceEvent.object_id == str(asset_uuid))
+        )
+        assert prov_count == 1, f"Expected 1 asset ProvenanceEvent, got {prov_count}"
+
+        # Exactly one object in storage
+        assert await mem_storage.exists(object_key)
+        stored = await mem_storage.get(object_key)
+        assert stored == file_content
+
+        # Cleanup
+        await check_session.execute(
+            delete(IdempotencyRecord).where(IdempotencyRecord.actor_id == actor.actor_id)
+        )
+        await check_session.execute(delete(Asset).where(Asset.experiment_id == _uuid.UUID(exp_id)))
+        await check_session.execute(delete(OutboxEvent).where(OutboxEvent.aggregate_id == exp_id))
+        await check_session.execute(
+            delete(ProvenanceEvent).where(ProvenanceEvent.object_id == exp_id)
+        )
+        await check_session.execute(
+            delete(ProvenanceEvent).where(ProvenanceEvent.object_id == str(asset_uuid))
+        )
+        await check_session.execute(
+            delete(StrokeEvent).where(StrokeEvent.experiment_id == _uuid.UUID(exp_id))
+        )
+        await check_session.execute(
+            delete(NotebookSession).where(NotebookSession.experiment_id == _uuid.UUID(exp_id))
+        )
+        await check_session.execute(
+            delete(ExperimentVersion).where(ExperimentVersion.experiment_id == _uuid.UUID(exp_id))
+        )
+        await check_session.execute(delete(Experiment).where(Experiment.id == _uuid.UUID(exp_id)))
+
+
+@pytest.mark.asyncio
+async def test_concurrent_asset_upload_same_key_different_fingerprint_one_409(
+    session_factory,
+) -> None:
+    """Two concurrent uploads with same key but DIFFERENT files: one succeeds
+    (201), the other gets 409 Conflict. Exactly one Asset row and one
+    IdempotencyRecord exist afterwards."""
+    import asyncio as _asyncio
+    import uuid as _uuid
+
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import delete, func, select
+
+    from ekp.api.app import create_app
+    from ekp.api.deps import CurrentActor, get_current_actor, get_object_storage
+    from ekp.infrastructure.database.engine import get_session
+    from ekp.infrastructure.database.models import (
+        Asset,
+        Experiment,
+        ExperimentVersion,
+        IdempotencyRecord,
+        NotebookSession,
+        OutboxEvent,
+        ProvenanceEvent,
+        StrokeEvent,
+    )
+    from ekp.infrastructure.object_storage.memory import InMemoryObjectStorage
+
+    actor = CurrentActor(actor_id=f"concur2-{_uuid.uuid4()}", roles={"user"})
+    idem_create = f"idem-cc2-{_uuid.uuid4()}"
+    idem_asset = f"idem-cf-{_uuid.uuid4()}"
+
+    mem_storage = InMemoryObjectStorage()
+    app = create_app()
+
+    async def override_session():
+        async with session_factory() as s, s.begin():
+            yield s
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[get_current_actor] = lambda: actor
+    app.dependency_overrides[get_object_storage] = lambda: mem_storage
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        create_resp = await client.post(
+            "/api/v1/experiments",
+            headers={"Idempotency-Key": idem_create},
+            json={"title": "Concur Conflict", "experiment_type": "adsorption"},
+        )
+        assert create_resp.status_code == 201
+        exp_id = create_resp.json()["experiment_id"]
+
+        async def _upload_a():
+            return await client.post(
+                f"/api/v1/experiments/{exp_id}/assets",
+                headers={"Idempotency-Key": idem_asset},
+                files={"file": ("a.dat", b"content A", "application/octet-stream")},
+                data={"asset_type": "other"},
+            )
+
+        async def _upload_b():
+            return await client.post(
+                f"/api/v1/experiments/{exp_id}/assets",
+                headers={"Idempotency-Key": idem_asset},
+                files={"file": ("b.dat", b"content B different", "application/octet-stream")},
+                data={"asset_type": "other"},
+            )
+
+        resp_a, resp_b = await _asyncio.gather(_upload_a(), _upload_b())
+
+    # One must be 201, the other 409
+    statuses = {resp_a.status_code, resp_b.status_code}
+    assert statuses <= {201, 409}, f"Unexpected statuses: {statuses}"
+    assert 201 in statuses, "Neither upload succeeded"
+    assert 409 in statuses, "Both succeeded without conflict"
+
+    # Exactly one Asset row
+    async with session_factory() as check_session, check_session.begin():
+        asset_count = await check_session.scalar(
+            select(func.count()).select_from(Asset).where(Asset.experiment_id == _uuid.UUID(exp_id))
+        )
+        assert asset_count == 1, f"Expected 1 Asset, got {asset_count}"
+
+        # Exactly one IdempotencyRecord for this key
+        idem_count = await check_session.scalar(
+            select(func.count())
+            .select_from(IdempotencyRecord)
+            .where(
+                IdempotencyRecord.actor_id == actor.actor_id,
+                IdempotencyRecord.idempotency_key == idem_asset,
+            )
+        )
+        assert idem_count == 1, f"Expected 1 IdempotencyRecord, got {idem_count}"
+
+        # Cleanup
+        await check_session.execute(
+            delete(IdempotencyRecord).where(IdempotencyRecord.actor_id == actor.actor_id)
+        )
+        await check_session.execute(delete(Asset).where(Asset.experiment_id == _uuid.UUID(exp_id)))
+        await check_session.execute(delete(OutboxEvent).where(OutboxEvent.aggregate_id == exp_id))
+        await check_session.execute(
+            delete(ProvenanceEvent).where(ProvenanceEvent.object_id == exp_id)
         )
         await check_session.execute(
             delete(StrokeEvent).where(StrokeEvent.experiment_id == _uuid.UUID(exp_id))

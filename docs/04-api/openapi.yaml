@@ -75,12 +75,28 @@ paths:
                 $ref: "#/components/schemas/ExperimentResponse"
         "409":
           description: Idempotency key conflict — different request body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "401":
           description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "403":
           description: Actor is not authorized to create in the requested project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /experiments/{experiment_id}:
     get:
@@ -97,8 +113,16 @@ paths:
                 $ref: "#/components/schemas/ExperimentResponse"
         "404":
           description: Not found or not visible to CurrentActor
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "401":
           description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /experiments/{experiment_id}/stroke-events:
     post:
@@ -129,14 +153,30 @@ paths:
             Conflict — duplicate event_id (idempotent, returned when same
             event_id with same content), or sequence_no conflict (same
             sequence_no, different content).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: Experiment not found or not visible to CurrentActor
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "401":
           description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: >
             Validation error — event contains experiment_id conflicting
             with path, or invalid payload.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /experiments/{experiment_id}/assets:
     post:
@@ -172,14 +212,34 @@ paths:
                 $ref: "#/components/schemas/AssetSummary"
         "409":
           description: Asset with same object_key already exists
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: Experiment not found or not visible to CurrentActor
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "401":
           description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: Invalid asset type, empty file, or unsafe filename
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "500":
           description: Upload failed and object reconciliation is required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /experiments/{experiment_id}/suggestions:
     get:

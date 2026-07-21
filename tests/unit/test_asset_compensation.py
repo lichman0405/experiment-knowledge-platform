@@ -1,7 +1,7 @@
 """Unit tests for object-storage compensation and orphan signaling."""
 
 import uuid
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import pytest
 
@@ -16,18 +16,42 @@ class _DeleteFailingStorage(InMemoryObjectStorage):
         raise RuntimeError(f"cannot delete {key}")
 
 
-def _failing_session(experiment: Experiment) -> Mock:
-    authorized_result = Mock()
-    authorized_result.scalar_one_or_none.return_value = experiment
-    unique_result = Mock()
-    unique_result.scalar_one_or_none.return_value = None
+class _ExecuteResult:
+    rowcount: int = 1
 
-    session = Mock()
-    session.execute = AsyncMock(side_effect=[authorized_result, unique_result])
-    # session.get() returns the experiment for provenance version lookup
-    session.get = AsyncMock(return_value=experiment)
-    session.flush = AsyncMock(side_effect=RuntimeError("database write failed"))
-    return session
+
+class _FailingSession:
+    """A session-like object that raises on flush to simulate DB write failure."""
+
+    def __init__(self, experiment: Experiment):
+        self._experiment = experiment
+        self._call_index = 0
+
+    async def execute(self, *args, **kwargs):
+        idx = self._call_index
+        self._call_index += 1
+        if idx == 0:
+            # _reserve_idempotency INSERT → rowcount > 0
+            return _ExecuteResult()
+        elif idx == 1:
+            # _get_authorized_experiment SELECT
+            m = Mock()
+            m.scalar_one_or_none.return_value = self._experiment
+            return m
+        else:
+            # object_key uniqueness SELECT
+            m = Mock()
+            m.scalar_one_or_none.return_value = None
+            return m
+
+    async def get(self, *args, **kwargs):
+        return self._experiment
+
+    async def flush(self):
+        raise RuntimeError("database write failed")
+
+    def add(self, *args):
+        pass
 
 
 @pytest.mark.asyncio
@@ -40,7 +64,7 @@ async def test_database_failure_deletes_uploaded_object() -> None:
         title="Compensation",
         created_by=actor.actor_id,
     )
-    session = _failing_session(experiment)
+    session = _FailingSession(experiment)
     storage = InMemoryObjectStorage()
 
     with pytest.raises(RuntimeError, match="database write failed"):
@@ -52,6 +76,8 @@ async def test_database_failure_deletes_uploaded_object() -> None:
             b"content",
             "asset.bin",
             "other",
+            idempotency_key="compensation-test-1",
+            trace_id="trace-comp-1",
         )
 
     assert storage._store == {}
@@ -67,7 +93,7 @@ async def test_cleanup_failure_raises_governable_orphan_error() -> None:
         title="Orphan",
         created_by=actor.actor_id,
     )
-    session = _failing_session(experiment)
+    session = _FailingSession(experiment)
     storage = _DeleteFailingStorage()
 
     with pytest.raises(OrphanedObjectError, match="requires reconciliation"):
@@ -79,6 +105,8 @@ async def test_cleanup_failure_raises_governable_orphan_error() -> None:
             b"content",
             "asset.bin",
             "other",
+            idempotency_key="orphan-test-1",
+            trace_id="trace-orphan-1",
         )
 
     assert len(storage._store) == 1

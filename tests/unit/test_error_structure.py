@@ -177,8 +177,9 @@ def test_http_409_error_has_unified_format() -> None:
     app.dependency_overrides[get_current_actor] = lambda: actor
 
     session = _NoopSession()
-    # Prepare: second execute call returns an existing idempotency record
-    # with a different hash to trigger a 409 conflict
+    # Prepare: _reserve_idempotency first does INSERT ON CONFLICT (rowcount=0
+    # means slot taken), then SELECT to fetch existing record.
+    # We want the SELECT to return a record with a different hash → 409 conflict.
     existing_record = Mock()
     first_body = {
         "title": "Conflict Test",
@@ -188,19 +189,15 @@ def test_http_409_error_has_unified_format() -> None:
     first_hash = hashlib.sha256(json.dumps(first_body, sort_keys=True).encode()).hexdigest()
     existing_record.request_hash = first_hash
 
-    conflict_result = Mock()
-    conflict_result.scalar_one_or_none = Mock(return_value=existing_record)
+    # INSERT result — rowcount=0 means conflict
+    insert_result = Mock()
+    insert_result.rowcount = 0
 
-    # First execute: create experiment (success)
-    # Second execute: idempotency check → conflict
-    # Third execute: create experiment (after idempotency check returns conflict)
-    # We need: first execute for create (authorization + idempotency check),
-    # but the idempotency check is the first execute inside create_experiment.
-    # The flow is: router → create_experiment → _get_authorized_experiment → check
-    # No, that's for upload_asset. For create_experiment:
-    # 1. _check_and_save_idempotency (first execute in create_experiment)
-    # We need this to return an existing record with different hash.
-    session._execute_results = [conflict_result]
+    # SELECT result — returns the existing record with different hash
+    conflict_select = Mock()
+    conflict_select.scalar_one = Mock(return_value=existing_record)
+
+    session._execute_results = [insert_result, conflict_select]
 
     app.dependency_overrides[get_session] = _session_factory(session)
     client = TestClient(app)
@@ -231,3 +228,33 @@ def test_x_trace_id_consistent_across_errors() -> None:
         assert body["trace_id"] == resp.headers["X-Trace-Id"], (
             f"trace_id mismatch: body={body['trace_id']} header={resp.headers['X-Trace-Id']}"
         )
+
+
+def test_unhandled_exception_returns_unified_500_json() -> None:
+    """Unhandled RuntimeError returns unified 500 JSON with X-Trace-Id header.
+
+    Uses ``raise_server_exceptions=False`` so the TestClient receives the
+    actual HTTP 500 response produced by the global exception handler rather
+    than propagating the exception directly.
+    """
+    app = create_app()
+
+    @app.get("/__raise_runtime_error__")
+    async def _raise():
+        raise RuntimeError("simulated internal failure")
+
+    client = TestClient(app, raise_server_exceptions=False)
+    response = client.get("/__raise_runtime_error__")
+
+    assert response.status_code == 500
+    body = response.json()
+    assert body["code"] == "INTERNAL_ERROR"
+    assert body["message"] == "Internal server error"
+    assert body["details"] is None
+    assert "trace_id" in body
+    assert body["trace_id"] == response.headers["X-Trace-Id"]
+
+    # Must NOT leak exception text
+    assert "simulated" not in body["message"]
+    assert "RuntimeError" not in body["message"]
+    assert "Traceback" not in str(body)

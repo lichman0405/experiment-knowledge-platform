@@ -1,5 +1,6 @@
 """Unified error responses, trace ID generation, and exception handlers."""
 
+import logging
 import uuid
 from typing import Any
 
@@ -8,6 +9,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
+
+logger = logging.getLogger(__name__)
 
 
 def generate_trace_id() -> str:
@@ -97,6 +100,34 @@ async def validation_exception_handler(
     )
     return JSONResponse(
         status_code=422,
+        content=body.model_dump(mode="json"),
+        headers={"X-Trace-Id": trace_id},
+    )
+
+
+async def generic_exception_handler(
+    request: Request,
+    _exc: Exception,
+) -> JSONResponse:
+    """Convert any unhandled exception to a safe, unified 500 error.
+
+    - Never leaks exception text or stack traces to the client.
+    - Logs the real exception with the trace_id for server-side forensics.
+    - Always includes the same X-Trace-Id header as the body field.
+    """
+    trace_id = _get_trace_id(request)
+    logger.exception(
+        "Unhandled exception during request processing",
+        extra={"trace_id": trace_id},
+    )
+    body = ErrorResponse(
+        code="INTERNAL_ERROR",
+        message="Internal server error",
+        details=None,
+        trace_id=trace_id,
+    )
+    return JSONResponse(
+        status_code=500,
         content=body.model_dump(mode="json"),
         headers={"X-Trace-Id": trace_id},
     )

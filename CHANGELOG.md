@@ -14,7 +14,7 @@
 - 增加从 v0.1 升级说明和 v0.2 工程启动提示。
 - **工程基线**：建立 Python 工程骨架、模块目录、Adapter/Repository 协议、`/health` `/ready` 端点、契约测试和 CI。
 - **Phase 1A 接管稳定化**：补齐项目级授权、默认拒绝未认证、API 事务提交、actor/operation 级幂等隔离、Notebook session 绑定、事件重放校验、对象键防穿越、版本 append-only guard、资产补偿告警与真实 PostgreSQL/Alembic 集成测试。
-- **Phase 1A 冻结候选**：99 项 contract + unit 测试本地通过；Ruff/Pyright 零错误；CI 升级为 PostgreSQL 17 + pgvector integration job（Alembic upgrade → downgrade → upgrade → check → pytest）；.gitignore 补充 data/storage/。正式冻结条件：PG17 GitHub Actions CI 全部通过。
+- **Phase 1A 冻结候选**：120 项 contract + unit 测试本地通过；Ruff/Pyright 零错误；CI 升级为 PostgreSQL 17 + pgvector integration job（Alembic upgrade → downgrade → upgrade → check → pytest）；.gitignore 补充 data/storage/。正式冻结条件：PG17 GitHub Actions CI 全部通过。已知治理债务 HD-020（PostgreSQL trigger）与 HD-021（资产两阶段提交）延后不阻塞合并；MinIO/S3 集成明确延后至后续阶段。
 
 ## 0.1.0
 

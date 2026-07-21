@@ -55,7 +55,7 @@ def _validate_uuid(value: str, field: str) -> uuid.UUID:
 @router.post("/experiments", status_code=201, response_model=ExperimentResponse)
 async def create_experiment_endpoint(
     body: CreateExperimentRequest,
-    idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1)],
     session: Annotated[AsyncSession, Depends(get_session)],
     actor: Annotated[CurrentActor, Depends(get_current_actor)],
     trace_id: Annotated[str, Depends(get_trace_id)],
@@ -107,7 +107,7 @@ async def get_experiment_endpoint(
 async def append_stroke_events_endpoint(
     experiment_id: str,
     body: StrokeEventsRequest,
-    idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1)],
     session: Annotated[AsyncSession, Depends(get_session)],
     actor: Annotated[CurrentActor, Depends(get_current_actor)],
     trace_id: Annotated[str, Depends(get_trace_id)],
@@ -147,7 +147,7 @@ async def upload_asset_endpoint(
     experiment_id: str,
     file: Annotated[UploadFile, File()],
     asset_type: Annotated[str, Form()],
-    idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1)],
     session: Annotated[AsyncSession, Depends(get_session)],
     actor: Annotated[CurrentActor, Depends(get_current_actor)],
     storage: Annotated[ObjectStorage, Depends(get_object_storage)],

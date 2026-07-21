@@ -11,6 +11,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from ekp import __version__
 from ekp.api.errors import (
     generate_trace_id,
+    generic_exception_handler,
     http_exception_handler,
     validation_exception_handler,
 )
@@ -50,6 +51,7 @@ def create_app() -> FastAPI:
 
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)  # pyright: ignore[reportArgumentType]
     app.add_exception_handler(RequestValidationError, validation_exception_handler)  # pyright: ignore[reportArgumentType]
+    app.add_exception_handler(Exception, generic_exception_handler)  # pyright: ignore[reportArgumentType]
 
     # CORS — tighten origins in production.
     app.add_middleware(

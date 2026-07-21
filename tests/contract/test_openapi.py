@@ -217,3 +217,111 @@ def test_openapi_has_error_response_schema(openapi_spec):
     assert "trace_id" in error_schema["required"]
     assert "code" in error_schema["properties"]
     assert "trace_id" in error_schema["properties"]
+
+
+# ---------------------------------------------------------------------------
+# ErrorResponse references in 4xx/5xx responses
+# ---------------------------------------------------------------------------
+
+
+def test_all_4xx_5xx_responses_reference_error_response(openapi_spec):
+    """Every 4xx or 5xx response in an implemented operation must reference
+    ``#/components/schemas/ErrorResponse`` so clients can parse errors
+    uniformly.
+
+    Stub endpoints (no requestBody, no implemented router) at phase 1A are
+    excluded — they declare response schemas but have no backing handler yet.
+    """
+    # Stubs in Phase 1A: suggestions, exports, reviews — no handler yet
+    _stub_paths = {
+        "/experiments/{experiment_id}/suggestions",
+        "/experiments/{experiment_id}/exports",
+        "/experiments/{experiment_id}/reviews",
+    }
+
+    violations: list[str] = []
+    for path, methods in openapi_spec["paths"].items():
+        if path in _stub_paths:
+            continue
+        for method, operation in methods.items():
+            if not isinstance(operation, dict):
+                continue
+            responses = operation.get("responses", {})
+            for status in responses:
+                if not status.startswith("4") and not status.startswith("5"):
+                    continue
+                resp = responses[status]
+                content_ref = (
+                    resp.get("content", {})
+                    .get("application/json", {})
+                    .get("schema", {})
+                    .get("$ref")
+                )
+                if content_ref != "#/components/schemas/ErrorResponse":
+                    violations.append(
+                        f"{method.upper()} {path} {status}: "
+                        f"missing $ref to ErrorResponse (got {content_ref!r})"
+                    )
+
+    assert not violations, (
+        "The following 4xx/5xx responses must reference "
+        "#/components/schemas/ErrorResponse:\n" + "\n".join(violations)
+    )
+
+
+# ---------------------------------------------------------------------------
+# Idempotency-Key must reject empty strings (min_length=1 on router header)
+# ---------------------------------------------------------------------------
+
+
+def test_empty_idempotency_key_rejected_with_422() -> None:
+    """Empty Idempotency-Key header → 422 validation error."""
+    from fastapi.testclient import TestClient
+
+    from ekp.api.app import create_app
+    from ekp.api.deps import CurrentActor, get_current_actor
+    from ekp.infrastructure.database.engine import get_session
+
+    app = create_app()
+    actor = CurrentActor(actor_id="test-user", roles={"user"})
+
+    async def _noop_session():
+        class _S:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                pass
+
+            async def execute(self, *a, **kw):
+                from unittest.mock import Mock
+
+                m = Mock()
+                m.rowcount = 1
+                return m
+
+            async def get(self, *a, **kw):
+                return None
+
+            async def flush(self):
+                pass
+
+            def add(self, *a):
+                pass
+
+        async with _S() as s:
+            yield s
+
+    app.dependency_overrides[get_current_actor] = lambda: actor
+    app.dependency_overrides[get_session] = _noop_session
+    client = TestClient(app)
+
+    resp = client.post(
+        "/api/v1/experiments",
+        headers={"Idempotency-Key": ""},
+        json={"title": "Test", "experiment_type": "material_synthesis"},
+    )
+    assert resp.status_code == 422
+    body = resp.json()
+    assert body["code"] == "VALIDATION_ERROR"
+    assert body["trace_id"] == resp.headers["X-Trace-Id"]
