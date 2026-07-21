@@ -1,83 +1,194 @@
 openapi: 3.1.0
 info:
-  title: Experiment Notebook Data Service
-  version: 0.1.0
+  title: Experiment Knowledge Platform API
+  version: 0.2.0
 servers:
   - url: /api/v1
 paths:
+  /health:
+    get:
+      summary: Liveness probe
+      operationId: health
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+
+  /ready:
+    get:
+      summary: Readiness probe
+      operationId: ready
+      responses:
+        "200":
+          description: Ready
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  version:
+                    type: string
+
   /experiments:
     post:
-      summary: 创建实验
+      summary: Create experiment
       operationId: createExperiment
       parameters:
         - in: header
           name: Idempotency-Key
           required: true
-          schema: { type: string }
+          schema:
+            type: string
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               required: [title, experiment_type]
               properties:
-                title: { type: string, minLength: 1 }
+                title:
+                  type: string
+                  minLength: 1
                 experiment_type:
                   type: string
                   enum: [material_synthesis, adsorption, sensor_test]
+                project_id:
+                  type: string
+                  nullable: true
+                  description: Must be one of CurrentActor's authorized projects.
       responses:
         "201":
-          description: 创建成功
+          description: Created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ExperimentSummary"
+                $ref: "#/components/schemas/ExperimentResponse"
+        "409":
+          description: Idempotency key conflict — different request body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Actor is not authorized to create in the requested project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /experiments/{experiment_id}:
     get:
-      summary: 获取实验
+      summary: Get experiment
       operationId: getExperiment
       parameters:
         - $ref: "#/components/parameters/ExperimentId"
       responses:
         "200":
-          description: 实验详情
+          description: Experiment with current version
           content:
             application/json:
               schema:
-                type: object
+                $ref: "#/components/schemas/ExperimentResponse"
+        "404":
+          description: Not found or not visible to CurrentActor
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /experiments/{experiment_id}/stroke-events:
     post:
-      summary: 批量提交笔迹事件
+      summary: Submit stroke events batch
+      description: >
+        experiment_id comes from the URL path. Individual events in the body
+        must NOT include experiment_id. The server maps REST DTOs into
+        canonical domain events adding experiment_id and session_id.
       operationId: appendStrokeEvents
       parameters:
         - $ref: "#/components/parameters/ExperimentId"
         - in: header
           name: Idempotency-Key
           required: true
-          schema: { type: string }
+          schema:
+            type: string
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [events]
-              properties:
-                events:
-                  type: array
-                  minItems: 1
-                  items:
-                    $ref: "#/components/schemas/StrokeEvent"
+              $ref: "#/components/schemas/StrokeEventsRequest"
       responses:
         "202":
-          description: 已接收
+          description: Accepted
+        "409":
+          description: >
+            Conflict — duplicate event_id (idempotent, returned when same
+            event_id with same content), or sequence_no conflict (same
+            sequence_no, different content).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Experiment not found or not visible to CurrentActor
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: >
+            Validation error — event contains experiment_id conflicting
+            with path, or invalid payload.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /experiments/{experiment_id}/assets:
     post:
-      summary: 上传实验资产
+      summary: Upload experiment asset
       operationId: uploadExperimentAsset
       parameters:
         - $ref: "#/components/parameters/ExperimentId"
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -86,37 +197,90 @@ paths:
               type: object
               required: [file, asset_type]
               properties:
-                file: { type: string, format: binary }
+                file:
+                  type: string
+                  format: binary
                 asset_type:
                   type: string
-                  enum: [original_pdf, page_image, sketch, instrument_data]
+                  enum: [original_pdf, page_image, sketch, instrument_data, other]
       responses:
         "201":
-          description: 上传完成
+          description: Asset uploaded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AssetSummary"
+        "409":
+          description: Asset with same object_key already exists
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Experiment not found or not visible to CurrentActor
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Invalid asset type, empty file, or unsafe filename
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Upload failed and object reconciliation is required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /experiments/{experiment_id}/suggestions:
     get:
-      summary: 获取实验提示
+      summary: List suggestions for experiment
       operationId: listSuggestions
       parameters:
         - $ref: "#/components/parameters/ExperimentId"
       responses:
         "200":
-          description: 提示列表
+          description: Suggestion list
+
   /experiments/{experiment_id}/exports:
     post:
-      summary: 创建 ENX 导出任务
+      summary: Create ENX export job
       operationId: createExport
       parameters:
         - $ref: "#/components/parameters/ExperimentId"
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            type: string
       responses:
         "202":
-          description: 导出任务已创建
+          description: Export job created
+
   /experiments/{experiment_id}/reviews:
     post:
-      summary: 提交审核决定
+      summary: Submit review decision
+      description: >
+        reviewer_id, reviewer_role, and reviewed_at are set by the server
+        from the authenticated context (CurrentActor). The request body
+        only carries the decision and optional comment.
       operationId: submitReview
       parameters:
         - $ref: "#/components/parameters/ExperimentId"
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -125,38 +289,171 @@ paths:
               type: object
               required: [experiment_version, decision]
               properties:
-                experiment_version: { type: integer, minimum: 1 }
+                experiment_version:
+                  type: integer
+                  minimum: 1
                 decision:
                   type: string
                   enum: [approve, request_changes, reject]
-                comment: { type: string }
+                comment:
+                  type: string
       responses:
         "201":
-          description: 审核已记录
+          description: Review recorded
+        "404":
+          description: Experiment not found
+
 components:
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [code, message, trace_id]
+      properties:
+        code:
+          type: string
+          description: Machine-readable error code
+          enum:
+            [BAD_REQUEST, UNAUTHORIZED, FORBIDDEN, NOT_FOUND, CONFLICT,
+             VALIDATION_ERROR, INTERNAL_ERROR]
+        message:
+          type: string
+          description: Human-readable error description
+        details:
+          type: array
+          nullable: true
+          items:
+            type: object
+          description: Optional structured error details
+        trace_id:
+          type: string
+          description: >-
+            Server-generated request trace identifier, also returned in the
+            X-Trace-Id response header.
+
+    ExperimentSummary:
+      type: object
+      required: [experiment_id, version, title, experiment_type, status, created_at]
+      properties:
+        experiment_id:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          minimum: 1
+        title:
+          type: string
+        experiment_type:
+          type: string
+        status:
+          type: string
+        project_id:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    ExperimentResponse:
+      allOf:
+        - $ref: "#/components/schemas/ExperimentSummary"
+        - type: object
+          properties:
+            document:
+              type: object
+            assets:
+              type: array
+              items:
+                $ref: "#/components/schemas/AssetSummary"
+
+    AssetSummary:
+      type: object
+      required: [asset_id, asset_type, object_key, sha256, size_bytes, created_at]
+      properties:
+        asset_id:
+          type: string
+          format: uuid
+        asset_type:
+          type: string
+        object_key:
+          type: string
+        sha256:
+          type: string
+          pattern: "^[a-f0-9]{64}$"
+        size_bytes:
+          type: integer
+          minimum: 0
+        mime_type:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+
+    StrokeEventsRequest:
+      type: object
+      required: [session_id, events]
+      properties:
+        session_id:
+          type: string
+          format: uuid
+        events:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/StrokeEventDTO"
+
+    StrokeEventDTO:
+      description: >
+        Client-submitted stroke event. Does NOT include experiment_id
+        (it comes from the URL path) or session_id (it comes from the
+        enclosing request). The server produces a canonical domain event.
+      type: object
+      required: [event_id, sequence_no, event_type, occurred_at, payload]
+      properties:
+        event_id:
+          type: string
+          format: uuid
+        sequence_no:
+          type: integer
+          minimum: 0
+        page_id:
+          type: string
+          nullable: true
+        event_type:
+          type: string
+          enum:
+            [stroke_begin, stroke_points, stroke_end, erase, page_snapshot]
+        occurred_at:
+          type: string
+          format: date-time
+        payload:
+          type: object
+      additionalProperties: false
+
+    StrokeEventCanonical:
+      description: >
+        Canonical domain event after server enrichment with experiment_id
+        and session_id.
+      allOf:
+        - $ref: "#/components/schemas/StrokeEventDTO"
+        - type: object
+          required: [experiment_id, session_id]
+          properties:
+            experiment_id:
+              type: string
+              format: uuid
+            session_id:
+              type: string
+              format: uuid
+
   parameters:
     ExperimentId:
       in: path
       name: experiment_id
       required: true
-      schema: { type: string, format: uuid }
-  schemas:
-    ExperimentSummary:
-      type: object
-      required: [experiment_id, version, status]
-      properties:
-        experiment_id: { type: string, format: uuid }
-        version: { type: integer, minimum: 1 }
-        status: { type: string }
-    StrokeEvent:
-      type: object
-      required: [event_id, sequence_no, page_id, event_type, occurred_at]
-      properties:
-        event_id: { type: string, format: uuid }
-        sequence_no: { type: integer, minimum: 0 }
-        page_id: { type: string }
-        event_type:
-          type: string
-          enum: [stroke_begin, stroke_points, stroke_end, erase, page_snapshot]
-        occurred_at: { type: string, format: date-time }
-        payload: { type: object }
+      schema:
+        type: string
+        format: uuid

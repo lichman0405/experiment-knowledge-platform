@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.1.0",
+  "schema_version": "0.2.0",
   "experiment_id": "3f714b65-bc63-4f3b-b067-f145a3cf86a1",
   "version": 1,
   "experiment_type": "material_synthesis",
@@ -19,12 +19,7 @@
         "source_type": "page_image",
         "source_id": "page-001-snapshot-003",
         "page": 1,
-        "bbox": [
-          320,
-          410,
-          780,
-          510
-        ],
+        "bbox": [320, 410, 780, 510],
         "excerpt": "反应温度 120 ℃"
       },
       "review_status": "unreviewed"
@@ -39,12 +34,7 @@
         "source_type": "page_image",
         "source_id": "page-001-snapshot-002",
         "page": 1,
-        "bbox": [
-          100,
-          150,
-          900,
-          260
-        ],
+        "bbox": [100, 150, 900, 260],
         "excerpt": "称取前驱体并加入溶剂"
       }
     }

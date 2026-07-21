@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://example.local/schemas/enx-manifest.schema.json",
+  "$id": "urn:ekp:schema:enx-manifest:0.2.0",
   "title": "ENX Manifest",
   "type": "object",
   "additionalProperties": false,
@@ -13,7 +13,7 @@
   ],
   "properties": {
     "enx_version": {
-      "const": "0.1.0"
+      "const": "0.2.0"
     },
     "experiment_id": {
       "type": "string",

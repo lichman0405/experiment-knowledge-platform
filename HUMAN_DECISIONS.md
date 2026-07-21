@@ -22,3 +22,6 @@
 | HD-016 | DECIDED | 客户端技术栈 | Butterfly 薄 Fork，Dart + Flutter，独立仓库 | 架构负责人 | 已决定 |
 | HD-017 | DECIDED | 文件存储抽象 | S3 兼容 ObjectStorage 接口 | 架构负责人 | 已决定 |
 | HD-018 | DECIDED | 第一阶段部署 | Docker Compose，不引入 Kubernetes | 架构负责人 | 已决定 |
+| HD-019 | DECIDED | Python 包名与 stdlib `platform` 冲突 | import 包名 `ekp`，distribution name `experiment-knowledge-platform` | 架构负责人 | 工程基线 |
+| HD-020 | OPEN | 是否使用 PostgreSQL trigger 强化 `experiment_versions` 不可变性 | 保持应用层 append-only guard / 增加数据库 trigger 与受限写角色 | 架构负责人 + 数据负责人 | 进入生产前 |
+| HD-021 | OPEN | 资产提交与孤儿对象治理 | 当前写入后补偿 + 结构化告警 / 临时对象→final object 两阶段提交 | 架构负责人 + 运维负责人 | Phase 1B |

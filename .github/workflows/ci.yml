@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+
+jobs:
+  static-and-unit:
+    name: "Static Checks & Unit/Contract Tests"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -e ".[dev]"
+      - name: Ruff lint
+        run: ruff check src tests
+      - name: Ruff format check
+        run: ruff format --check src tests
+      - name: Pyright
+        run: pyright src
+      - name: Pre-commit hooks
+        run: pre-commit run --all-files
+      - name: Contract & unit tests
+        run: pytest tests/contract tests/unit -v
+
+  integration-tests:
+    name: "Integration Tests (PostgreSQL 17 + pgvector)"
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_DB: ekp_test
+          POSTGRES_USER: ekp
+          POSTGRES_PASSWORD: ekp_test_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ekp -d ekp_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql+asyncpg://ekp:ekp_test_password@localhost:5432/ekp_test
+      TEST_DB_URL: postgresql+asyncpg://ekp:ekp_test_password@localhost:5432/ekp_test
+      PGPASSWORD: ekp_test_password
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -e ".[dev]"
+      - name: Create pgvector extension
+        run: |
+          psql -h localhost -U ekp -d ekp_test -c "CREATE EXTENSION IF NOT EXISTS vector"
+      - name: Show PostgreSQL version
+        run: |
+          psql -h localhost -U ekp -d ekp_test -c "SELECT version()"
+      - name: Show pgvector version
+        run: |
+          psql -h localhost -U ekp -d ekp_test -c "SELECT extversion FROM pg_extension WHERE extname='vector'"
+      - name: Alembic upgrade → downgrade → upgrade → check
+        run: |
+          alembic upgrade head
+          alembic downgrade base
+          alembic upgrade head
+          alembic check
+      - name: Run integration tests
+        run: |
+          pytest tests/integration -v

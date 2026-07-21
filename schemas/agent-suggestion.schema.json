@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://example.local/schemas/agent-suggestion.schema.json",
+  "$id": "urn:ekp:schema:agent-suggestion:0.2.0",
   "title": "Agent Suggestion",
   "type": "object",
   "additionalProperties": false,
@@ -17,7 +17,7 @@
   ],
   "properties": {
     "schema_version": {
-      "const": "0.1.0"
+      "const": "0.2.0"
     },
     "suggestion_id": {
       "type": "string",

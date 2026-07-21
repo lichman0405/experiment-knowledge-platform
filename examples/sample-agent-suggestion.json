@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.1.0",
+  "schema_version": "0.2.0",
   "suggestion_id": "d2057409-06b7-4dbe-b3d6-e366765610a5",
   "experiment_id": "3f714b65-bc63-4f3b-b067-f145a3cf86a1",
   "experiment_version": 1,
@@ -24,12 +24,7 @@
     "provider": "minimax",
     "model_id": "MiniMax-M3",
     "model_version": null,
-    "prompt_version": "realtime-suggestion-v0.1"
+    "prompt_version": "realtime-suggestion-v0.2"
   },
-  "allowed_responses": [
-    "accept",
-    "modify",
-    "ignore_with_reason",
-    "request_review"
-  ]
+  "allowed_responses": ["accept", "modify", "ignore_with_reason", "request_review"]
 }

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://example.local/schemas/realtime-event.schema.json",
+  "$id": "urn:ekp:schema:realtime-event:0.2.0",
   "title": "Realtime Event",
   "type": "object",
   "additionalProperties": false,
