@@ -1,0 +1,162 @@
+openapi: 3.1.0
+info:
+  title: Experiment Notebook Data Service
+  version: 0.1.0
+servers:
+  - url: /api/v1
+paths:
+  /experiments:
+    post:
+      summary: 创建实验
+      operationId: createExperiment
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, experiment_type]
+              properties:
+                title: { type: string, minLength: 1 }
+                experiment_type:
+                  type: string
+                  enum: [material_synthesis, adsorption, sensor_test]
+      responses:
+        "201":
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExperimentSummary"
+  /experiments/{experiment_id}:
+    get:
+      summary: 获取实验
+      operationId: getExperiment
+      parameters:
+        - $ref: "#/components/parameters/ExperimentId"
+      responses:
+        "200":
+          description: 实验详情
+          content:
+            application/json:
+              schema:
+                type: object
+  /experiments/{experiment_id}/stroke-events:
+    post:
+      summary: 批量提交笔迹事件
+      operationId: appendStrokeEvents
+      parameters:
+        - $ref: "#/components/parameters/ExperimentId"
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [events]
+              properties:
+                events:
+                  type: array
+                  minItems: 1
+                  items:
+                    $ref: "#/components/schemas/StrokeEvent"
+      responses:
+        "202":
+          description: 已接收
+  /experiments/{experiment_id}/assets:
+    post:
+      summary: 上传实验资产
+      operationId: uploadExperimentAsset
+      parameters:
+        - $ref: "#/components/parameters/ExperimentId"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, asset_type]
+              properties:
+                file: { type: string, format: binary }
+                asset_type:
+                  type: string
+                  enum: [original_pdf, page_image, sketch, instrument_data]
+      responses:
+        "201":
+          description: 上传完成
+  /experiments/{experiment_id}/suggestions:
+    get:
+      summary: 获取实验提示
+      operationId: listSuggestions
+      parameters:
+        - $ref: "#/components/parameters/ExperimentId"
+      responses:
+        "200":
+          description: 提示列表
+  /experiments/{experiment_id}/exports:
+    post:
+      summary: 创建 ENX 导出任务
+      operationId: createExport
+      parameters:
+        - $ref: "#/components/parameters/ExperimentId"
+      responses:
+        "202":
+          description: 导出任务已创建
+  /experiments/{experiment_id}/reviews:
+    post:
+      summary: 提交审核决定
+      operationId: submitReview
+      parameters:
+        - $ref: "#/components/parameters/ExperimentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [experiment_version, decision]
+              properties:
+                experiment_version: { type: integer, minimum: 1 }
+                decision:
+                  type: string
+                  enum: [approve, request_changes, reject]
+                comment: { type: string }
+      responses:
+        "201":
+          description: 审核已记录
+components:
+  parameters:
+    ExperimentId:
+      in: path
+      name: experiment_id
+      required: true
+      schema: { type: string, format: uuid }
+  schemas:
+    ExperimentSummary:
+      type: object
+      required: [experiment_id, version, status]
+      properties:
+        experiment_id: { type: string, format: uuid }
+        version: { type: integer, minimum: 1 }
+        status: { type: string }
+    StrokeEvent:
+      type: object
+      required: [event_id, sequence_no, page_id, event_type, occurred_at]
+      properties:
+        event_id: { type: string, format: uuid }
+        sequence_no: { type: integer, minimum: 0 }
+        page_id: { type: string }
+        event_type:
+          type: string
+          enum: [stroke_begin, stroke_points, stroke_end, erase, page_snapshot]
+        occurred_at: { type: string, format: date-time }
+        payload: { type: object }

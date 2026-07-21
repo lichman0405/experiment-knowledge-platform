@@ -1,0 +1,11 @@
+v0.2.0 update generated.
+Changed files: 20
+
+Architecture freeze:
+- Butterfly thin fork, Dart + Flutter, separate repository
+- Python modular monolith
+- API + Worker, same codebase
+- PostgreSQL + pgvector
+- S3-compatible ObjectStorage
+- Model/OCR/Embedding adapters
+- Docker Compose first

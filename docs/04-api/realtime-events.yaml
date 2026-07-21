@@ -1,0 +1,43 @@
+spec_version: "0.1.0"
+transport:
+  primary: websocket
+  fallback: https_batch
+client_to_server:
+  - type: stroke.batch
+    required:
+      - experiment_id
+      - session_id
+      - sequence_start
+      - sequence_end
+      - events
+  - type: page.snapshot
+    required:
+      - experiment_id
+      - page_id
+      - asset_id
+      - captured_at
+  - type: user.suggestion_response
+    required:
+      - suggestion_id
+      - response
+server_to_client:
+  - type: sync.ack
+    required:
+      - accepted_through_sequence
+  - type: experiment.state_patch
+    required:
+      - experiment_id
+      - base_version
+      - new_version
+      - patch
+  - type: agent.suggestion
+    schema: ../../schemas/agent-suggestion.schema.json
+  - type: correction.request
+    required:
+      - field_path
+      - reason
+      - candidates
+rules:
+  ordering: sequence_no is monotonically increasing within a session
+  idempotency: duplicate event_id must not create duplicate state changes
+  offline: client retains events until acknowledged

@@ -1,0 +1,18 @@
+{
+  "event_id": "3d16bed5-7f1e-4d1f-8ad8-882795e9a9c5",
+  "experiment_id": "3f714b65-bc63-4f3b-b067-f145a3cf86a1",
+  "session_id": "d7eb701e-3817-4a8e-86c1-37ca799f84fd",
+  "sequence_no": 42,
+  "event_type": "page_snapshot",
+  "occurred_at": "2026-07-21T02:04:58Z",
+  "page_id": "page-001",
+  "payload": {
+    "asset_id": "page-001-snapshot-003",
+    "region": [
+      250,
+      350,
+      900,
+      600
+    ]
+  }
+}

@@ -1,0 +1,185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.local/schemas/agent-suggestion.schema.json",
+  "title": "Agent Suggestion",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "suggestion_id",
+    "experiment_id",
+    "level",
+    "category",
+    "message",
+    "evidence",
+    "created_at",
+    "model"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "0.1.0"
+    },
+    "suggestion_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "experiment_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "experiment_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "level": {
+      "type": "string",
+      "enum": [
+        "A0",
+        "A1",
+        "A2",
+        "A3",
+        "A4"
+      ]
+    },
+    "category": {
+      "type": "string",
+      "enum": [
+        "missing_field",
+        "risk",
+        "conflict",
+        "reference",
+        "confirmation",
+        "review"
+      ]
+    },
+    "message": {
+      "type": "string",
+      "minLength": 1
+    },
+    "recommended_action": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_type",
+          "source_id",
+          "title",
+          "locator"
+        ],
+        "properties": {
+          "source_type": {
+            "type": "string",
+            "enum": [
+              "sop",
+              "equipment_rule",
+              "validated_experience",
+              "experiment",
+              "literature",
+              "model_inference"
+            ]
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "source_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "locator": {
+            "type": "string"
+          },
+          "excerpt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "rule_hits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "rule_id",
+          "rule_version",
+          "blocking"
+        ],
+        "properties": {
+          "rule_id": {
+            "type": "string"
+          },
+          "rule_version": {
+            "type": "string"
+          },
+          "blocking": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "model": {
+      "type": "object",
+      "required": [
+        "provider",
+        "model_id"
+      ],
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "model_id": {
+          "type": "string"
+        },
+        "model_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prompt_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "allowed_responses": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "accept",
+          "modify",
+          "ignore_with_reason",
+          "request_review"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,64 @@
+{
+  "schema_version": "0.1.0",
+  "experiment_id": "3f714b65-bc63-4f3b-b067-f145a3cf86a1",
+  "version": 1,
+  "experiment_type": "material_synthesis",
+  "title": "示例 MOF 材料合成",
+  "project_id": "demo-project",
+  "status": "recording",
+  "created_at": "2026-07-21T02:00:00Z",
+  "updated_at": "2026-07-21T02:05:00Z",
+  "fields": {
+    "reaction_temperature": {
+      "value": 120,
+      "raw_text": "反应温度 120 ℃",
+      "unit": "°C",
+      "normalized_value": 393.15,
+      "confidence": 0.93,
+      "source": {
+        "source_type": "page_image",
+        "source_id": "page-001-snapshot-003",
+        "page": 1,
+        "bbox": [
+          320,
+          410,
+          780,
+          510
+        ],
+        "excerpt": "反应温度 120 ℃"
+      },
+      "review_status": "unreviewed"
+    }
+  },
+  "steps": [
+    {
+      "step_id": "step-1",
+      "order": 1,
+      "text": "称取前驱体并加入溶剂。",
+      "source": {
+        "source_type": "page_image",
+        "source_id": "page-001-snapshot-002",
+        "page": 1,
+        "bbox": [
+          100,
+          150,
+          900,
+          260
+        ],
+        "excerpt": "称取前驱体并加入溶剂"
+      }
+    }
+  ],
+  "observations": [],
+  "assets": [
+    {
+      "asset_id": "asset-original-pdf",
+      "asset_type": "original_pdf",
+      "path": "original/original.pdf",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "mime_type": "application/pdf"
+    }
+  ],
+  "suggestion_ids": [],
+  "review": null
+}

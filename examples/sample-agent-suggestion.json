@@ -1,0 +1,35 @@
+{
+  "schema_version": "0.1.0",
+  "suggestion_id": "d2057409-06b7-4dbe-b3d6-e366765610a5",
+  "experiment_id": "3f714b65-bc63-4f3b-b067-f145a3cf86a1",
+  "experiment_version": 1,
+  "level": "A1",
+  "category": "reference",
+  "message": "当前记录的反应温度为 120 ℃。已入库的三篇参考文献中，两篇使用 110–120 ℃，一篇使用 100 ℃。建议同时确认反应时间和密闭条件。",
+  "recommended_action": "补充反应时间和反应容器信息。",
+  "evidence": [
+    {
+      "source_type": "literature",
+      "source_id": "paper-demo-001",
+      "source_version": "1",
+      "title": "示例论文 A",
+      "locator": "Supporting Information, page 4",
+      "excerpt": "The mixture was heated at 120 °C for 24 h."
+    }
+  ],
+  "rule_hits": [],
+  "confidence": 0.84,
+  "created_at": "2026-07-21T02:05:05Z",
+  "model": {
+    "provider": "minimax",
+    "model_id": "MiniMax-M3",
+    "model_version": null,
+    "prompt_version": "realtime-suggestion-v0.1"
+  },
+  "allowed_responses": [
+    "accept",
+    "modify",
+    "ignore_with_reason",
+    "request_review"
+  ]
+}
