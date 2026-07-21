@@ -4,7 +4,7 @@
 范围：Phase 1A Notebook API、主数据模型、对象存储、Alembic 迁移、契约与测试
 基线提交：`cc8c68c docs: freeze v0.2 technical architecture`
 PR 分支：`codex/phase-1a-baseline-freeze`（PR #1，相对 cc8c68c）
-状态：**冻结候选 — Codex 最终验收修复中；上一轮 CI（run 29821864996）在 commit 23678fb 全部通过**
+状态：**冻结候选 — 代码变更已完成并 PG17 验证；本 commit 为纯文档收尾；run 29821864996（23678fb）全绿，run 29822723675（d987070）integration 38 全绿、static 仅 EOF fixer 失败（本文件末尾缺换行）**
 
 ## 1. 执行摘要
 
@@ -37,7 +37,7 @@ PR 分支：`codex/phase-1a-baseline-freeze`（PR #1，相对 cc8c68c）
 | Alembic 在线迁移 | 已实现 | 本轮代码审查 + Codex PG16 验证 |
 | ObjectStorage 双适配器 | 已实现 | 本轮 unit 测试 |
 | OpenAPI 3.1 + JSON Schema 0.2.0 | 已实现 | 本轮 contract 测试 |
-| CI 工作流（PG17 集成） | 已配置 | 本轮代码审查；PG17 远程待执行 |
+| CI 工作流（PG17 集成） | 已配置 | 本轮代码审查；PG17 两次 CI run 已验证通过 |
 
 ## 3. 仓库状态
 
@@ -45,7 +45,7 @@ PR 分支：`codex/phase-1a-baseline-freeze`（PR #1，相对 cc8c68c）
 - 首轮 HEAD：`599edba feat: establish Phase 1A notebook backend baseline and add PG17 CI`
 - 基线提交：`cc8c68c docs: freeze v0.2 technical architecture`
 - 67 个新增工程文件已纳入首轮基线提交
-- PR 相对 cc8c68c 共变更 83 个文件（首轮 + review gap fix 系列）
+- PR 相对 cc8c68c 共变更 84 个文件（首轮 + review gap fix 系列 + 最终验收修复新增 `test_write_context.py`）
 - 工作树干净；`.gitignore` 已补充 `data/storage/`
 
 ## 4. 授权验证
@@ -164,7 +164,7 @@ PR 分支：`codex/phase-1a-baseline-freeze`（PR #1，相对 cc8c68c）
   8. `alembic check`
   9. `pytest tests/integration -v`
 
-**状态：CI 配置已写入，run 29821864996 在 commit 23678fb 全部通过。本 commit push 后触发新 run。**
+**状态：CI 配置已写入。run 29821864996（commit 23678fb）全部通过（static 120 + integration 37）。run 29822723675（commit d987070）integration 38 全绿、static 仅 `end-of-file-fixer` 失败（本文件末尾缺换行）；同一 HEAD 本地已验证 128 contract+unit passed。本纯文档 commit push 后触发新 run。**
 
 ### 本地人工执行命令（供参考）
 
@@ -221,24 +221,29 @@ Contract+unit: 120 → 128（+8）；integration: 37 → 38（+1）；合计 +9�
   - PostgreSQL 17.10 + pgvector 0.8.5
   - Alembic upgrade → downgrade → upgrade → check 全部通过
   - 30 项集成测试全部通过
-- **本轮新增 5 项 HTTP 级集成测试，待最新 PG17 CI 验证**
-- 覆盖：CRUD、幂等（含资产上传 HTTP 重放/冲突/跨 actor）、授权 401/403/404、事务原子回滚、HTTP 提交可见性、不可变 flush 拒绝、序列冲突、session 绑定、事件内容校验、资产命名空间、outbox+provenance 共存亡、provenance trace_id 端到端一致、object_version 正确、并发幂等原子性、授权先于重放检查
+- **Review gap fix PG17 远程通过**：GitHub Actions run 29821864996（commit 23678fb），37 项集成测试全部通过
+- **最终验收修复 PG17 远程通过**：GitHub Actions run 29822723675（commit d987070），38 项集成测试全部通过
+- 相对初始 30 项：review gap fix +7，最终验收修复 +1，合计 38（+8）
+- 覆盖：CRUD、幂等（含资产上传 HTTP 重放/冲突/跨 actor）、授权 401/403/404（含 revocation 先于重放）、事务原子回滚、HTTP 提交可见性、不可变 flush 拒绝、序列冲突、session 绑定、事件内容校验、资产命名空间、outbox+provenance 共存亡、provenance trace_id 端到端一致、object_version 正确、并发幂等原子性
 
 ## 12. PostgreSQL 17 CI 状态
 
-**Review gap fix 系列已在 PG17 远程全部通过。本 commit 的最新 CI 尚未发生。**
+全部代码变更已在 PG17 远程验证通过。本纯文档 commit push 后触发新 run；正式冻结以最新 head CI 全绿为准。
 
-- GitHub Actions run **29816712827** 在 commit `599edba` 上实际运行 `pgvector/pgvector:pg17` 并通过全部 job：
-  - PostgreSQL **17.10** + pgvector **0.8.5**
+- GitHub Actions run **29816712827**（commit `599edba`，首轮基线）：
+  - PostgreSQL 17.10 + pgvector 0.8.5
   - Alembic upgrade → downgrade → upgrade → check 全部通过
   - **30 项集成测试全部通过**
 
-- GitHub Actions run **29821864996** 在 commit `23678fb` 上实际运行并通过全部 job：
-  - static-and-unit job: ruff check、ruff format --check、pyright src、pre-commit run --all-files、pytest tests/contract tests/unit -v — **120 passed**
-  - integration-tests job: PostgreSQL 17.10 + pgvector 0.8.5, Alembic upgrade → downgrade → upgrade → check, pytest tests/integration -v — **37 passed**
+- GitHub Actions run **29821864996**（commit `23678fb`，review gap fix 完成）：
+  - static-and-unit job: ruff check、ruff format --check、pyright src、pre-commit run --all-files、pytest tests/contract tests/unit -v — **全部通过（120 passed）**
+  - integration-tests job: PostgreSQL 17.10 + pgvector 0.8.5, Alembic 往返, pytest tests/integration -v — **全部通过（37 passed）**
 
-- 本 commit（最终验收修复）新增 8 项 unit + 1 项 integration 测试，push 后需 CI 重验。
-- 正式冻结以 PR 最新 head CI 通过 + Codex review + merge 为准。
+- GitHub Actions run **29822723675**（commit `d987070`，最终验收修复）：
+  - integration-tests job: PostgreSQL 17.10 + pgvector 0.8.5, Alembic 往返, pytest tests/integration -v — **全部通过（38 passed）**
+  - static job: ruff check、ruff format --check、pyright src — **全部通过**；pre-commit — 仅 `end-of-file-fixer` 失败（修改了本文件末尾缺少的换行符）；contract/unit 因此被跳过，但同一 HEAD 本地已验证 128 passed
+
+- 正式冻结以 PR 最新 head CI 全部通过 + Codex review + merge 为准。
 - CI 使用独立 `ekp_test` 数据库、`pg_isready -U ekp -d ekp_test` health check、Alembic 往返迁移和 `pytest tests/integration -v`
 - 集成测试 job 不会静默 skip：fixture 要求 `alembic_version = '001'`，否则立即 fail
 
@@ -286,7 +291,7 @@ Contract+unit: 120 → 128（+8）；integration: 37 → 38（+1）；合计 +9�
 | `docs/handoff/PHASE_1A_BASELINE_FREEZE.md` | 编辑 | 修正测试数字、CI 证据、删除过时建议 commit message |
 | `CHANGELOG.md` | 编辑 | 更新测试数字与 CI 条件 |
 
-PR 相对 master 当前 changed_files 约为 83。
+PR 相对 master 当前 changed_files 为 84。
 
 ### 注意
 
@@ -399,8 +404,10 @@ docs/handoff/PHASE_1A_BASELINE_FREEZE.md
 在以下全部满足后，Phase 1A 正式冻结：
 
 1. ⬜ 最新 PR head 的 PG17 CI 全部通过（static-and-unit + integration-tests）
-2. ⬜ Codex 审查通过（本 review gap fix 的验收审查）
+2. ⬜ Codex 审查通过
 3. ⬜ PR #1 合并到 master
+
+> 注：项目 1 指本纯文档 commit push 后的最新 CI run。代码变更已在 run 29821864996（23678fb）和 run 29822723675（d987070）全部通过 PG17 验证。
 
 ### 已登记治理债务（不阻塞本次合并）
 
@@ -408,8 +415,11 @@ docs/handoff/PHASE_1A_BASELINE_FREEZE.md
 |------|------|------|
 | HD-020：PostgreSQL trigger 强化版本不可变 | OPEN | `HUMAN_DECISIONS.md` |
 | HD-021：资产两阶段提交或持久化 cleanup | OPEN | `HUMAN_DECISIONS.md` |
+| 真实认证集成（非 hardcoded actor） | 后续范围 | — |
+| service 角色最小权限 | 后续范围 | — |
+| MinIO/S3 适配器集成测试 | 后续范围 | — |
 
-HD-020 和 HD-021 是已登记的后续治理债务，不新增为本次合并阻塞条件。
+HD-020 和 HD-021 是已登记的后续治理债务；真实认证、service 角色最小权限、MinIO/S3 集成继续列为后续范围，均不阻塞本次合并。
 
 ### Review gap fix 轮验收条件
 
@@ -425,14 +435,14 @@ HD-020 和 HD-021 是已登记的后续治理债务，不新增为本次合并�
 
 ### 最终验收修复条件
 
-1. ⬜ Service 层 write context 强制必填且非空（`_require_context` guard + keyword-only 签名）
-2. ⬜ 授权先于幂等重放检查（revoked member 不得通过 stale key 获取缓存 201）
-3. ⬜ 并发测试强化 side-effect 计数（对象数、PV 数、key 校验）
-4. ⬜ 报告/CHANGELOG 更新为当前证据
-5. ⬜ ruff check / ruff format --check / pyright / contract+unit 本地通过
-6. ⬜ git diff --check 通过
-7. ⬜ commit + push + PR #1 description 更新
-8. ⬜ 新 CI run 触发（本 commit）
+1. ✅ Service 层 write context 强制必填且非空（`_require_context` guard + keyword-only 签名） — 已实现并测试
+2. ✅ 授权先于幂等重放检查（revoked member 不得通过 stale key 获取缓存 201） — 已实现并 PG17 集成验证
+3. ✅ 并发测试强化 side-effect 计数（对象数、PV 数、key 校验） — 已实现并测试
+4. ✅ 报告/CHANGELOG 更新为当前证据 — 本 commit
+5. ✅ ruff check / ruff format --check / pyright / contract+unit 128 passed — 本轮重新验证
+6. ✅ git diff --check 通过 — 本轮验证
+7. ⬜ commit + push + PR #1 description 更新 — 本轮执行
+8. ⬜ 新 CI run 触发（本 commit push 后）
 
 ### MinIO/S3 明确排除
 
