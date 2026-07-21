@@ -173,6 +173,23 @@ def _outbox(
 
 
 # ---------------------------------------------------------------------------
+# Write context guard — required for every user-facing write operation
+# ---------------------------------------------------------------------------
+
+
+def _require_context(idempotency_key: str, trace_id: str) -> None:
+    """Reject empty or whitespace-only idempotency_key / trace_id.
+
+    HTTP layer already enforces ``min_length=1`` via FastAPI header validation,
+    but direct service callers must not be able to silently bypass the check.
+    """
+    if not idempotency_key or not idempotency_key.strip():
+        raise ValueError("idempotency_key must be non-empty")
+    if not trace_id or not trace_id.strip():
+        raise ValueError("trace_id must be non-empty")
+
+
+# ---------------------------------------------------------------------------
 # Errors
 # ---------------------------------------------------------------------------
 
@@ -257,6 +274,8 @@ async def create_experiment(
     trace_id: str,
 ) -> ExperimentResponse:
     """Create an experiment with version 1, provenance, and outbox in one transaction."""
+    _require_context(idempotency_key, trace_id)
+
     request_dict = body.model_dump()
 
     if not actor.can_access_project(body.project_id):
@@ -427,6 +446,8 @@ async def append_stroke_events(
     trace_id: str,
 ) -> StrokeEventsResponse:
     """Append stroke events, mapping REST DTOs to canonical domain events."""
+    _require_context(idempotency_key, trace_id)
+
     request_dict = {
         "experiment_id": str(experiment_id),
         **body.model_dump(mode="json"),
@@ -569,16 +590,25 @@ async def upload_asset(
     filename: str,
     asset_type: str,
     mime_type: str | None = None,
-    idempotency_key: str = "",
-    trace_id: str = "",
+    *,
+    idempotency_key: str,
+    trace_id: str,
 ) -> AssetUploadResponse:
     """Upload an asset with SHA-256 verification. No overwrites.
+
+    ``idempotency_key`` and ``trace_id`` are keyword-only and mandatory —
+    direct service callers cannot silently bypass the checks.
 
     Idempotency (always active — caller must supply a non-empty key):
     - same actor+key+fingerprint → cached AssetUploadResponse, no new writes
     - same actor+key+different fingerprint → IdempotencyConflictError (409)
     - different actors may reuse the same key
+
+    Authorization is checked *before* idempotent replay so that an actor who
+    has lost project access cannot retrieve a cached response via a stale key.
     """
+    _require_context(idempotency_key, trace_id)
+
     sha256_hash = hashlib.sha256(file_data).hexdigest()
     safe_filename = _safe_asset_filename(filename)
 
@@ -591,7 +621,11 @@ async def upload_asset(
         "mime_type": mime_type,
     }
 
-    # Atomic idempotency reservation — must happen BEFORE authorization or storage writes
+    # Authorization MUST precede idempotency replay — a former member
+    # replaying a stale key must receive 404, not a cached 201.
+    await _get_authorized_experiment(session, experiment_id, actor)
+
+    # Atomic idempotency reservation
     existing = await _reserve_idempotency(
         session,
         actor.actor_id,
@@ -601,8 +635,6 @@ async def upload_asset(
     )
     if existing is not None and existing.response_body:
         return AssetUploadResponse(**existing.response_body)
-
-    await _get_authorized_experiment(session, experiment_id, actor)
 
     asset_id = uuid.uuid4()
     object_key = f"experiments/{experiment_id}/assets/{asset_id}/{safe_filename}"

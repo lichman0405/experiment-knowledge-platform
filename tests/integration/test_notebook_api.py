@@ -1570,6 +1570,159 @@ async def test_stroke_asset_provenance_object_version_equals_current_version(
 
 
 # ============================================================================
+# Phase 1A final fix — authorization MUST precede idempotency replay
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_authorization_before_idempotent_replay_revoked_member_404(
+    session_factory,
+) -> None:
+    """A former project member replaying a stale idempotency key must receive
+    404 (concealment), NOT a cached 201.
+
+    Scenario:
+    1. Actor with project membership uploads an asset → 201
+    2. Same actor_id loses project membership
+    3. Same actor_id retries same key + same file → must get 404
+    4. No new Asset, IdempotencyRecord, ProvenanceEvent, or object is created
+    """
+    import uuid as _uuid
+
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import delete, func, select
+
+    from ekp.api.app import create_app
+    from ekp.api.deps import CurrentActor, get_current_actor, get_object_storage
+    from ekp.infrastructure.database.engine import get_session
+    from ekp.infrastructure.database.models import (
+        Asset,
+        Experiment,
+        ExperimentVersion,
+        IdempotencyRecord,
+        NotebookSession,
+        OutboxEvent,
+        ProvenanceEvent,
+        StrokeEvent,
+    )
+    from ekp.infrastructure.object_storage.memory import InMemoryObjectStorage
+
+    actor_id = f"revoke-{_uuid.uuid4()}"
+    idem_create = f"idem-cr-{_uuid.uuid4()}"
+    idem_asset = f"idem-ar-{_uuid.uuid4()}"
+    project_id = f"project-revoke-{_uuid.uuid4().hex[:8]}"
+    file_content = b"authorization-before-replay"
+
+    mem_storage = InMemoryObjectStorage()
+    app = create_app()
+
+    async def override_session():
+        async with session_factory() as s, s.begin():
+            yield s
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[get_object_storage] = lambda: mem_storage
+
+    # --- Phase 1: member uploads successfully ---
+    member_actor = CurrentActor(actor_id=actor_id, roles={"user"}, project_ids={project_id})
+    app.dependency_overrides[get_current_actor] = lambda: member_actor
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        create_resp = await client.post(
+            "/api/v1/experiments",
+            headers={"Idempotency-Key": idem_create},
+            json={
+                "title": "Revoke Test",
+                "experiment_type": "material_synthesis",
+                "project_id": project_id,
+            },
+        )
+        assert create_resp.status_code == 201
+        exp_id = create_resp.json()["experiment_id"]
+
+        upload_resp = await client.post(
+            f"/api/v1/experiments/{exp_id}/assets",
+            headers={"Idempotency-Key": idem_asset},
+            files={"file": ("revoke.dat", file_content, "application/octet-stream")},
+            data={"asset_type": "other"},
+        )
+        assert upload_resp.status_code == 201
+        original_data = upload_resp.json()
+
+    # --- Phase 2: same actor_id, but membership revoked ---
+    revoked_actor = CurrentActor(actor_id=actor_id, roles={"user"}, project_ids=set())
+    app.dependency_overrides[get_current_actor] = lambda: revoked_actor
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # Retry asset upload with same key + same file
+        retry_resp = await client.post(
+            f"/api/v1/experiments/{exp_id}/assets",
+            headers={"Idempotency-Key": idem_asset},
+            files={"file": ("revoke.dat", file_content, "application/octet-stream")},
+            data={"asset_type": "other"},
+        )
+        # Must be 404 (concealment), not 201 (replay)
+        assert retry_resp.status_code == 404, (
+            f"Expected 404 for revoked member, got {retry_resp.status_code}"
+        )
+
+    # --- Phase 3: verify no additional writes ---
+    asset_uuid = _uuid.UUID(original_data["asset_id"])
+    async with session_factory() as check_session, check_session.begin():
+        # Still exactly 1 Asset
+        asset_count = await check_session.scalar(
+            select(func.count()).select_from(Asset).where(Asset.id == asset_uuid)
+        )
+        assert asset_count == 1, f"Expected 1 Asset, got {asset_count}"
+
+        # Still exactly 1 IdempotencyRecord for this actor+key
+        idem_count = await check_session.scalar(
+            select(func.count())
+            .select_from(IdempotencyRecord)
+            .where(
+                IdempotencyRecord.actor_id == actor_id,
+                IdempotencyRecord.idempotency_key == idem_asset,
+            )
+        )
+        assert idem_count == 1, f"Expected 1 IdempotencyRecord, got {idem_count}"
+
+        # Still exactly 1 asset ProvenanceEvent
+        prov_count = await check_session.scalar(
+            select(func.count())
+            .select_from(ProvenanceEvent)
+            .where(ProvenanceEvent.object_id == str(asset_uuid))
+        )
+        assert prov_count == 1, f"Expected 1 asset ProvenanceEvent, got {prov_count}"
+
+        # Still exactly 1 object in storage
+        assert await mem_storage.exists(original_data["object_key"])
+        assert len(mem_storage._store) == 1, f"Expected 1 object, got {len(mem_storage._store)}"
+
+        # Cleanup
+        await check_session.execute(
+            delete(IdempotencyRecord).where(IdempotencyRecord.actor_id == actor_id)
+        )
+        await check_session.execute(delete(Asset).where(Asset.experiment_id == _uuid.UUID(exp_id)))
+        await check_session.execute(delete(OutboxEvent).where(OutboxEvent.aggregate_id == exp_id))
+        await check_session.execute(
+            delete(ProvenanceEvent).where(ProvenanceEvent.object_id == exp_id)
+        )
+        await check_session.execute(
+            delete(ProvenanceEvent).where(ProvenanceEvent.object_id == str(asset_uuid))
+        )
+        await check_session.execute(
+            delete(StrokeEvent).where(StrokeEvent.experiment_id == _uuid.UUID(exp_id))
+        )
+        await check_session.execute(
+            delete(NotebookSession).where(NotebookSession.experiment_id == _uuid.UUID(exp_id))
+        )
+        await check_session.execute(
+            delete(ExperimentVersion).where(ExperimentVersion.experiment_id == _uuid.UUID(exp_id))
+        )
+        await check_session.execute(delete(Experiment).where(Experiment.id == _uuid.UUID(exp_id)))
+
+
+# ============================================================================
 # Phase 1A final fix — concurrent idempotency atomicity under PostgreSQL
 # ============================================================================
 
@@ -1679,6 +1832,10 @@ async def test_concurrent_asset_upload_same_key_same_fingerprint_produces_one_re
         assert await mem_storage.exists(object_key)
         stored = await mem_storage.get(object_key)
         assert stored == file_content
+        # Storage-wide: no leaked objects from the replay
+        assert len(mem_storage._store) == 1, (
+            f"Expected exactly 1 object in storage, got {len(mem_storage._store)}"
+        )
 
         # Cleanup
         await check_session.execute(
@@ -1780,6 +1937,11 @@ async def test_concurrent_asset_upload_same_key_different_fingerprint_one_409(
     assert 201 in statuses, "Neither upload succeeded"
     assert 409 in statuses, "Both succeeded without conflict"
 
+    # Identify the successful response and its object key
+    success_data = resp_a.json() if resp_a.status_code == 201 else resp_b.json()
+    object_key = success_data["object_key"]
+    asset_uuid = _uuid.UUID(success_data["asset_id"])
+
     # Exactly one Asset row
     async with session_factory() as check_session, check_session.begin():
         asset_count = await check_session.scalar(
@@ -1797,6 +1959,23 @@ async def test_concurrent_asset_upload_same_key_different_fingerprint_one_409(
             )
         )
         assert idem_count == 1, f"Expected 1 IdempotencyRecord, got {idem_count}"
+
+        # Exactly one asset ProvenanceEvent
+        prov_count = await check_session.scalar(
+            select(func.count())
+            .select_from(ProvenanceEvent)
+            .where(ProvenanceEvent.object_id == str(asset_uuid))
+        )
+        assert prov_count == 1, f"Expected 1 asset ProvenanceEvent, got {prov_count}"
+
+        # Exactly one object in storage — no leaked object from the failed request
+        assert len(mem_storage._store) == 1, (
+            f"Expected exactly 1 object in storage, got {len(mem_storage._store)}"
+        )
+        # The stored object must be the one referenced by the successful response
+        assert await mem_storage.exists(object_key), (
+            f"Object key from successful response not found: {object_key}"
+        )
 
         # Cleanup
         await check_session.execute(

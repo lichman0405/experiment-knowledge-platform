@@ -4,7 +4,7 @@
 范围：Phase 1A Notebook API、主数据模型、对象存储、Alembic 迁移、契约与测试
 基线提交：`cc8c68c docs: freeze v0.2 technical architecture`
 PR 分支：`codex/phase-1a-baseline-freeze`（PR #1，相对 cc8c68c）
-状态：**冻结候选 — review gap fix 第二轮完成，新增 5 项 HTTP 集成测试，等待 PostgreSQL 17 CI 重验**
+状态：**冻结候选 — Codex 最终验收修复中；上一轮 CI（run 29821864996）在 commit 23678fb 全部通过**
 
 ## 1. 执行摘要
 
@@ -15,9 +15,9 @@ PR 分支：`codex/phase-1a-baseline-freeze`（PR #1，相对 cc8c68c）
 | **本轮本地实际通过** | 在本机 Windows 上直接执行并通过 |
 | **Codex 先前 PG16 集成验证** | Codex 接管时在 PostgreSQL 16.14 + pgvector 0.8.2 上验证通过（见 `CODEX_TAKEOVER_AUDIT.md` 第 7–8 节）；本轮因无 Docker/PostgreSQL 无法复现 |
 | **本轮直接代码审查** | 逐文件阅读源代码验证 |
-| **PG17 CI 待执行** | CI 工作流已配置，等待 GitHub Actions 远程运行 |
+| **GitHub Actions PG17 CI** | run 29821864996 在 commit 23678fb 上全部通过（见 §10–§12） |
 
-**首轮基线 `599edba` 已在 PG17 CI（run 29816712827）实际通过全部 30 项集成测试。本轮 review gap fix（commit `a716e9a`）新增 15 项 unit + contract 测试并完成 6 类修复，push 后需 CI 重验。**
+**首轮基线 `599edba` 已在 PG17 CI（run 29816712827）实际通过全部 30 项集成测试。Review gap fix 系列（commits 833c776、ef64ace、b206a3c、23678fb）增加 21 项 contract + unit 测试和 7 项集成测试。最终验收修复本 commit 新增 write context 强制校验、授权重放顺序修正及对应测试。**
 
 ## 2. 基线范围
 
@@ -164,7 +164,7 @@ PR 分支：`codex/phase-1a-baseline-freeze`（PR #1，相对 cc8c68c）
   8. `alembic check`
   9. `pytest tests/integration -v`
 
-**状态：CI 配置已写入，PG17 GitHub Actions 远程验证待执行。**
+**状态：CI 配置已写入，run 29821864996 在 commit 23678fb 全部通过。本 commit push 后触发新 run。**
 
 ### 本地人工执行命令（供参考）
 
@@ -183,27 +183,36 @@ pytest tests/integration -v
 
 ## 11. 本轮本地实际测试结果
 
-日期：2026-07-21（review gap fix 第二轮）
+日期：2026-07-21（Codex 最终验收修复）
 环境：Windows 11，Python 3.12.13（无 Docker，无 PostgreSQL）
 
 ```
 ruff check src tests                          PASS
-ruff format --check src tests                 PASS（55 files）
+ruff format --check src tests                 PASS
 pyright src                                   PASS（0 errors）
 pre-commit run --all-files                    PASS
-pytest tests/contract tests/unit -v           PASS（117 passed）
+pytest tests/contract tests/unit -v           PASS（128 passed）
 ```
 
-### Review gap fix 轮新增测试（+23）
+### Review gap fix 系列（commits 833c776–23678fb）新增测试（+28）
 
 | 测试文件 | 新增项数 | 覆盖 |
 |----------|----------|------|
 | `tests/unit/test_object_storage.py` | +5 | 默认类型、env 配置、单例缓存、持久化行为 |
 | `tests/contract/test_openapi.py` | +3 | 资产 Idempotency-Key、全写操作契约、ErrorResponse schema |
 | `tests/unit/test_error_structure.py` | +10（新文件） | trace_id 不可推断、统一错误格式（401/404/409/422）、X-Trace-Id 一致性 |
-| `tests/integration/test_notebook_api.py` | +5（HTTP 集成） | 资产幂等重放、同 key 不同文件 → 409、不同 actor 复用 key、provenance trace_id 非空与 X-Trace-Id 一致、stroke/asset object_version = current_version |
+| `tests/integration/test_notebook_api.py` | +7（HTTP 集成） | 资产幂等重放、同 key 不同文件 → 409、不同 actor 复用 key、provenance trace_id 非空与 X-Trace-Id 一致、stroke/asset object_version = current_version、并发原子性×2 |
 
-Contract+unit 从 99 增至 117（+18）；integration 从 30 增至 35（+5）；合计 +23。
+Contract+unit 从 99 增至 120（+21）；integration 从 30 增至 37（+7）；合计 +28。
+
+### 最终验收修复本 commit 新增测试
+
+| 测试文件 | 新增项数 | 覆盖 |
+|----------|----------|------|
+| `tests/unit/test_write_context.py` | +8（新文件） | 三种写 service 拒绝空/纯空白 idempotency_key 与 trace_id，证明无 DB/对象副作用 |
+| `tests/integration/test_notebook_api.py` | +1（HTTP 集成） | 授权先于幂等重放：revoked member 重试 stale key 返回 404 而非 201 重放 |
+
+Contract+unit: 120 → 128（+8）；integration: 37 → 38（+1）；合计 +9。
 
 ### 集成测试
 
@@ -213,17 +222,23 @@ Contract+unit 从 99 增至 117（+18）；integration 从 30 增至 35（+5）�
   - Alembic upgrade → downgrade → upgrade → check 全部通过
   - 30 项集成测试全部通过
 - **本轮新增 5 项 HTTP 级集成测试，待最新 PG17 CI 验证**
-- 覆盖：CRUD、幂等（含资产上传 HTTP 重放/冲突/跨 actor）、授权 401/403/404、事务原子回滚、HTTP 提交可见性、不可变 flush 拒绝、序列冲突、session 绑定、事件内容校验、资产命名空间、outbox+provenance 共存亡、provenance trace_id 端到端一致、object_version 正确
+- 覆盖：CRUD、幂等（含资产上传 HTTP 重放/冲突/跨 actor）、授权 401/403/404、事务原子回滚、HTTP 提交可见性、不可变 flush 拒绝、序列冲突、session 绑定、事件内容校验、资产命名空间、outbox+provenance 共存亡、provenance trace_id 端到端一致、object_version 正确、并发幂等原子性、授权先于重放检查
 
 ## 12. PostgreSQL 17 CI 状态
 
-**首轮（599edba）已在 PG17 远程通过。Review gap fix 第二轮需重验。**
+**Review gap fix 系列已在 PG17 远程全部通过。本 commit 的最新 CI 尚未发生。**
 
 - GitHub Actions run **29816712827** 在 commit `599edba` 上实际运行 `pgvector/pgvector:pg17` 并通过全部 job：
   - PostgreSQL **17.10** + pgvector **0.8.5**
   - Alembic upgrade → downgrade → upgrade → check 全部通过
   - **30 项集成测试全部通过**
-- 最新 commit（review gap fix 第二轮）新增 5 项 HTTP 级集成测试，push 后需 CI 重验
+
+- GitHub Actions run **29821864996** 在 commit `23678fb` 上实际运行并通过全部 job：
+  - static-and-unit job: ruff check、ruff format --check、pyright src、pre-commit run --all-files、pytest tests/contract tests/unit -v — **120 passed**
+  - integration-tests job: PostgreSQL 17.10 + pgvector 0.8.5, Alembic upgrade → downgrade → upgrade → check, pytest tests/integration -v — **37 passed**
+
+- 本 commit（最终验收修复）新增 8 项 unit + 1 项 integration 测试，push 后需 CI 重验。
+- 正式冻结以 PR 最新 head CI 通过 + Codex review + merge 为准。
 - CI 使用独立 `ekp_test` 数据库、`pg_isready -U ekp -d ekp_test` health check、Alembic 往返迁移和 `pytest tests/integration -v`
 - 集成测试 job 不会静默 skip：fixture 要求 `alembic_version = '001'`，否则立即 fail
 
@@ -258,7 +273,20 @@ Contract+unit 从 99 增至 117（+18）；integration 从 30 增至 35（+5）�
 | `tests/contract/test_openapi.py` | 编辑 | +3 契约测试 |
 | `tests/unit/test_asset_compensation.py` | 编辑 | 修复 mock 支持 session.get() |
 | `tests/unit/test_error_structure.py` | **新增** | +10 统一错误格式测试 |
-| `tests/integration/test_notebook_api.py` | 编辑 | +5 HTTP 集成测试（幂等重放/冲突/跨 actor/provenance trace_id/object_version）+ 修复缺失 Idempotency-Key |
+| `tests/integration/test_notebook_api.py` | 编辑 | +7 HTTP 集成测试（幂等重放/冲突/跨 actor/provenance trace_id/object_version/并发原子性×2）+ 修复缺失 Idempotency-Key |
+
+### 最终验收修复本 commit：修改文件
+
+| 文件 | 操作 | 说明 |
+|------|------|------|
+| `src/ekp/modules/notebook/service.py` | 编辑 | `_require_context()` guard + `upload_asset` keyword-only 签名 + 授权先于幂等重放 |
+| `tests/unit/test_asset_compensation.py` | 编辑 | 适配新的 `execute()` 调用顺序 |
+| `tests/unit/test_write_context.py` | **新增** | +8 写 context 强制校验测试 |
+| `tests/integration/test_notebook_api.py` | 编辑 | +1 授权 revocation 集成测试；强化并发测试对象/PV 计数 |
+| `docs/handoff/PHASE_1A_BASELINE_FREEZE.md` | 编辑 | 修正测试数字、CI 证据、删除过时建议 commit message |
+| `CHANGELOG.md` | 编辑 | 更新测试数字与 CI 条件 |
+
+PR 相对 master 当前 changed_files 约为 83。
 
 ### 注意
 
@@ -341,7 +369,7 @@ tests/unit/test_object_storage.py
 tests/unit/test_router_security.py
 ```
 
-contract 测试：5 个文件；unit 测试：5 个文件；integration 测试：1 个文件（含 30 项测试）+ 1 个 conftest。
+contract 测试：5 个文件；unit 测试：6 个文件（含新增 `test_write_context.py`）；integration 测试：1 个文件（含 38 项测试）+ 1 个 conftest。
 
 ### 配置与基础设施
 
@@ -393,29 +421,19 @@ HD-020 和 HD-021 是已登记的后续治理债务，不新增为本次合并�
 6. ✅ 资产上传 HTTP 幂等集成测试：重放返回同一 asset_id/object_key、同 key 不同文件 → 409、不同 actor 可复用 key
 7. ✅ provenance trace_id 非空并与 X-Trace-Id 一致（HTTP 端到端验证）
 8. ✅ stroke/asset provenance object_version == Experiment.current_version
-9. ⬜ GitHub Actions CI 在 PG17 上通过（push 后触发）
+9. ✅ GitHub Actions CI 在 PG17 上通过（run 29821864996，commit 23678fb，120 static + 37 integration）
+
+### 最终验收修复条件
+
+1. ⬜ Service 层 write context 强制必填且非空（`_require_context` guard + keyword-only 签名）
+2. ⬜ 授权先于幂等重放检查（revoked member 不得通过 stale key 获取缓存 201）
+3. ⬜ 并发测试强化 side-effect 计数（对象数、PV 数、key 校验）
+4. ⬜ 报告/CHANGELOG 更新为当前证据
+5. ⬜ ruff check / ruff format --check / pyright / contract+unit 本地通过
+6. ⬜ git diff --check 通过
+7. ⬜ commit + push + PR #1 description 更新
+8. ⬜ 新 CI run 触发（本 commit）
 
 ### MinIO/S3 明确排除
 
 MinIO/S3 adapter 集成测试尚未进入 Phase 1A 范围。本次未添加 MinIO、boto、新数据库或其他基础设施依赖，也不声称已覆盖。对象存储运行时默认使用本地文件系统，通过 `OBJECT_STORAGE_ROOT` 环境变量配置。
-
-### 建议 commit message（review gap fix）
-
-```
-fix: close Phase 1A review gaps
-
-- Default object storage to LocalFilesystemObjectStorage (OBJECT_STORAGE_ROOT env)
-- Require Idempotency-Key on asset upload with fingerprint-based replay
-- Unified error structure: code/message/details/trace_id + X-Trace-Id header
-- Write trace_id into ProvenanceEvent for all three user write operations
-- Use Experiment.current_version for stroke/asset provenance object_version
-- CI: pg_isready -U ekp -d ekp_test, pre-commit run --all-files
-- Fix trailing whitespace in handoff/README/START_HERE markdown files
-- 117 contract + unit tests passing locally (+20 new: 5 unit, 3 contract, 10 error, 5 HTTP integration)
-- 5 HTTP integration tests (asset idempotent replay, conflict 409, cross-actor, provenance trace_id, object_version) — awaiting PG17 CI verification
-- Update PHASE_1A_BASELINE_FREEZE.md with PR scope, CI evidence, and freeze conditions
-
-PG17 CI re-verification required after push.
-
-Co-Authored-By: Claude <noreply@anthropic.com>
-```

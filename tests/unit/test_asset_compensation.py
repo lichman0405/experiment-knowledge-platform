@@ -37,13 +37,13 @@ class _FailingSession:
         idx = self._call_index
         self._call_index += 1
         if idx == 0:
-            # _reserve_idempotency INSERT → rowcount > 0
-            return _ExecuteResult()
-        elif idx == 1:
-            # _get_authorized_experiment SELECT
+            # _get_authorized_experiment SELECT (now runs before idempotency)
             m = Mock()
             m.scalar_one_or_none.return_value = self._experiment
             return m
+        elif idx == 1:
+            # _reserve_idempotency INSERT → rowcount > 0
+            return _ExecuteResult()
         else:
             # object_key uniqueness SELECT
             m = Mock()
