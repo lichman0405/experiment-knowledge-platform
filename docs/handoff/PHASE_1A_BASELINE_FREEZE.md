@@ -17,7 +17,7 @@ PR 分支：`codex/phase-1a-baseline-freeze`（PR #1，相对 cc8c68c）
 | **本轮直接代码审查** | 逐文件阅读源代码验证 |
 | **PG17 CI 待执行** | CI 工作流已配置，等待 GitHub Actions 远程运行 |
 
-**首轮基线 `599edba` 已在 PG17 CI（run 29816712827）实际通过全部 30 项集成测试。本轮 review gap fix（commit `FIXME`）新增 15 项 unit + contract 测试并完成 6 类修复，push 后需 CI 重验。**
+**首轮基线 `599edba` 已在 PG17 CI（run 29816712827）实际通过全部 30 项集成测试。本轮 review gap fix（commit `a716e9a`）新增 15 项 unit + contract 测试并完成 6 类修复，push 后需 CI 重验。**
 
 ## 2. 基线范围
 
