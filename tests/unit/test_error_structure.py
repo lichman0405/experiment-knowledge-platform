@@ -228,6 +228,6 @@ def test_x_trace_id_consistent_across_errors() -> None:
         assert "X-Trace-Id" in resp.headers, f"Missing X-Trace-Id for {resp.status_code}"
         body = resp.json()
         assert "trace_id" in body, f"Missing trace_id in body for {resp.status_code}"
-        assert (
-            body["trace_id"] == resp.headers["X-Trace-Id"]
-        ), f"trace_id mismatch: body={body['trace_id']} header={resp.headers['X-Trace-Id']}"
+        assert body["trace_id"] == resp.headers["X-Trace-Id"], (
+            f"trace_id mismatch: body={body['trace_id']} header={resp.headers['X-Trace-Id']}"
+        )

@@ -149,9 +149,9 @@ def test_literature_evidence_without_locator_fails_governance(
     # Governance check: this literature evidence has empty locator → WOULD fail
     for evidence in raw["evidence"]:
         if evidence["source_type"] == "literature":
-            assert not evidence[
-                "locator"
-            ], f"Expected empty locator — this data should fail governance: {evidence}"
+            assert not evidence["locator"], (
+                f"Expected empty locator — this data should fail governance: {evidence}"
+            )
 
 
 # ---------------------------------------------------------------------------

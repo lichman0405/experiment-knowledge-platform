@@ -1498,13 +1498,13 @@ async def test_stroke_asset_provenance_object_version_equals_current_version(
             if pe.event_type == "experiment.created":
                 assert pe.object_version == 1, f"create object_version {pe.object_version} != 1"
             elif pe.event_type == "stroke_events.appended":
-                assert (
-                    pe.object_version == current_ver
-                ), f"stroke object_version {pe.object_version} != {current_ver}"
+                assert pe.object_version == current_ver, (
+                    f"stroke object_version {pe.object_version} != {current_ver}"
+                )
             elif pe.event_type == "asset.uploaded":
-                assert (
-                    pe.object_version == current_ver
-                ), f"asset object_version {pe.object_version} != {current_ver}"
+                assert pe.object_version == current_ver, (
+                    f"asset object_version {pe.object_version} != {current_ver}"
+                )
 
         # Cleanup
         await check_session.execute(
